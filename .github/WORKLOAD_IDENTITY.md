@@ -1,7 +1,7 @@
 # Bootstrapping GitHub Actions → Google Cloud
 
 One-time setup so `.github/workflows/deploy.yml` can deploy without a service
-account key. Run these yourself, as `jerome@netdev.be`.
+account key. Run these yourself, as `your-gcp-admin@example.com`.
 
 ## Why not a JSON key
 
@@ -26,7 +26,7 @@ work perfectly, and so does everyone else's.
 Scope it to this repository, and re-read that line before you run it.
 
 ```bash
-export PROJECT_ID=netdev-firebase
+export PROJECT_ID=barogroove-prod
 export GITHUB_REPO=jpaquay/myshippedpy          # owner/repo — check this
 export REGION=europe-west1
 
@@ -123,7 +123,7 @@ Repo → Settings → Secrets and variables → Actions:
 | Secret | Value |
 |---|---|
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | the `projects/…/providers/github-oidc` string |
-| `GCP_DEPLOY_SERVICE_ACCOUNT` | `barogroove-deployer@netdev-firebase.iam.gserviceaccount.com` |
+| `GCP_DEPLOY_SERVICE_ACCOUNT` | `barogroove-deployer@barogroove-prod.iam.gserviceaccount.com` |
 
 Neither is secret in the cryptographic sense — they are identifiers, useless
 without a token from the allowed repo. They live in secrets to keep

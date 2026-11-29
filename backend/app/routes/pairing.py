@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any, Final, Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -52,6 +53,34 @@ STATE_MAX: Final[int] = 512
 # --------------------------------------------------------------------------- #
 
 
+def _validate_return_to(return_to: str | None) -> str | None:
+    """Allow only relative paths, barogroove:// deep links, or https://{public_host}."""
+    if not return_to:
+        return None
+    candidate = return_to.strip()
+    if not candidate:
+        return None
+    if candidate.startswith("/"):
+        if candidate.startswith("//") or candidate.startswith("/\\"):
+            return None
+        return candidate
+    try:
+        parsed = urlparse(candidate)
+    except Exception:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "barogroove":
+        return candidate
+    if scheme == "https":
+        try:
+            public_host = (getattr(get_settings(), "public_host", "") or "").strip().lower()
+        except Exception:
+            public_host = ""
+        if public_host and (parsed.netloc or "").lower() == public_host:
+            return candidate
+    return None
+
+
 class _PendingPairing:
     """One in-flight authorisation. Holds the PKCE verifier, which must never
     leave the server."""
@@ -69,7 +98,7 @@ class _PendingPairing:
         self.user_id = user_id
         self.verifier = verifier
         self.created_at = time.monotonic()
-        self.return_to = return_to
+        self.return_to = _validate_return_to(return_to)
 
     def expired(self, ttl_s: int = STATE_TTL_S) -> bool:
         return (time.monotonic() - self.created_at) > ttl_s
@@ -172,22 +201,39 @@ async def current_user_id(
     request: Request,
     x_barogroove_user: str | None = Header(default=None, alias="X-Barogroove-User"),
 ) -> str | None:
-    """Resolve the signed-in user.
+    """Resolve the signed-in user, gating X-Barogroove-User strictly to local/test."""
+    try:
+        from ..firebase.auth import current_user_optional
 
-    Google sign-in verification is another worker's dependency. We look for what
-    their middleware would have left on ``request.state`` and fall back to an
-    explicit header for local development. Returning ``None`` rather than
-    raising keeps ``/status`` usable by a signed-out client.
-    """
-    for attribute in ("user_id", "uid", "user"):
-        value = getattr(request.state, attribute, None)
-        if isinstance(value, str) and value:
-            return value
-        if value is not None and hasattr(value, "uid"):
-            uid = getattr(value, "uid")
-            if isinstance(uid, str) and uid:
-                return uid
-    return x_barogroove_user or None
+        auth_user = await current_user_optional(request)
+        if auth_user is not None and auth_user.uid:
+            return auth_user.uid
+    except Exception:
+        pass
+
+    state = getattr(request, "state", None)
+    if state is not None:
+        for attribute in ("user_id", "uid", "user"):
+            value = getattr(state, attribute, None)
+            if isinstance(value, str) and value:
+                return value
+            if value is not None and hasattr(value, "uid"):
+                uid = getattr(value, "uid")
+                if isinstance(uid, str) and uid:
+                    return uid
+
+    if x_barogroove_user:
+        try:
+            app_obj = request.scope.get("app") if hasattr(request, "scope") else None
+            app_settings = getattr(getattr(app_obj, "state", None), "settings", None)
+            settings = app_settings if app_settings is not None else get_settings()
+            env_name = str(getattr(settings, "environment", "prod") or "prod").strip().lower()
+        except Exception:
+            env_name = "prod"
+        if env_name in ("local", "test"):
+            return x_barogroove_user.strip() or None
+        logger.warning("Rejected X-Barogroove-User header in non-local environment (%s)", env_name)
+    return None
 
 
 # --------------------------------------------------------------------------- #

@@ -1,4 +1,4 @@
-# Deploy -- push to main, into netdev-firebase / europe-west1.
+# Deploy -- push to main, into europe-west1.
 #
 # AUTHENTICATION: Workload Identity Federation. No service account JSON key
 # exists for this pipeline, so there is no long-lived credential to leak from
@@ -45,7 +45,7 @@ permissions:
   id-token: write
 
 env:
-  PROJECT_ID: netdev-firebase
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID || 'barogroove-prod' }}
   REGION: europe-west1
   SERVICE: barogroove-api
   REPOSITORY: barogroove

@@ -53,11 +53,11 @@ spec:
         # These are POINTERS. No values.
         # ---------------------------------------------------------------
         run.googleapis.com/secrets: >-
-          bg-token-encryption-key:projects/PROJECT_NUMBER/secrets/barogroove-token-encryption-key,
-          bg-firebase-web-api-key:projects/PROJECT_NUMBER/secrets/barogroove-firebase-web-api-key,
-          bg-lastfm-api-key:projects/PROJECT_NUMBER/secrets/barogroove-lastfm-api-key,
-          bg-spotify-client-id:projects/PROJECT_NUMBER/secrets/barogroove-spotify-client-id,
-          bg-spotify-client-secret:projects/PROJECT_NUMBER/secrets/barogroove-spotify-client-secret
+          bg-token-encryption-key:projects/__PROJECT_NUMBER__/secrets/barogroove-token-encryption-key,
+          bg-firebase-web-api-key:projects/__PROJECT_NUMBER__/secrets/barogroove-firebase-web-api-key,
+          bg-lastfm-api-key:projects/__PROJECT_NUMBER__/secrets/barogroove-lastfm-api-key,
+          bg-spotify-client-id:projects/__PROJECT_NUMBER__/secrets/barogroove-spotify-client-id,
+          bg-spotify-client-secret:projects/__PROJECT_NUMBER__/secrets/barogroove-spotify-client-secret
 
         # ---------------------------------------------------------------
         # Scaling
@@ -108,11 +108,11 @@ spec:
       timeoutSeconds: 60
 
       # Least privilege. Created by deploy.sh, documented in service-account.md.
-      serviceAccountName: barogroove-api@PROJECT_ID.iam.gserviceaccount.com
+      serviceAccountName: barogroove-api@__PROJECT_ID__.iam.gserviceaccount.com
 
       containers:
         - name: api
-          image: IMAGE_URL
+          image: __IMAGE_URL__
 
           ports:
             # MUST be named http1 (or h2c). Cloud Run injects $PORT; the app
@@ -137,11 +137,11 @@ spec:
             - name: BG_PUBLIC_HOST
               value: "bg.netdev.be"
             - name: BG_GCP_PROJECT
-              value: "PROJECT_ID"
+              value: "__PROJECT_ID__"
             - name: BG_GCP_REGION
               value: "europe-west1"
             - name: BG_FIREBASE_PROJECT_ID
-              value: "PROJECT_ID"
+              value: "__PROJECT_ID__"
             - name: BG_FIRESTORE_DATABASE
               value: "(default)"
             - name: BG_USE_SECRET_MANAGER

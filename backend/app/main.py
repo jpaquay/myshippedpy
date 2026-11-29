@@ -73,27 +73,34 @@ def _mount(app: FastAPI, module_path: str, attr: str = "router", *, label: str) 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    env_name = str(getattr(settings, "environment", "prod") or "prod").strip().lower()
+    is_local = env_name in ("local", "test")
 
     app = FastAPI(
         title="BAROGROOVE",
         description=DESCRIPTION,
         version="1.0.0",
         lifespan=lifespan,
-        docs_url="/api/docs",
+        docs_url="/api/docs" if is_local else None,
         redoc_url=None,
-        openapi_url="/api/openapi.json",
+        openapi_url="/api/openapi.json" if is_local else None,
     )
     app.state.settings = settings
     app.state.missing_routers = []
 
+    allowed_origins = [f"https://{settings.public_host}"]
+    if is_local:
+        allowed_origins.extend(
+            [
+                "http://localhost:5000",
+                "http://localhost:8080",
+                "http://127.0.0.1:8000",
+            ]
+        )
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            f"https://{settings.public_host}",
-            "http://localhost:5000",
-            "http://localhost:8080",
-            "http://127.0.0.1:8000",
-        ],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

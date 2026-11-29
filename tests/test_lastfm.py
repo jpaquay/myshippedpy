@@ -609,18 +609,18 @@ class TestOfflineOracle:
 
     def test_taste_is_deterministic_per_handle(self) -> None:
         oracle = OfflineOracle()
-        first = run(oracle.taste_vector("jpaquay"))
-        second = run(oracle.taste_vector("jpaquay"))
+        first = run(oracle.taste_vector("demo_listener"))
+        second = run(oracle.taste_vector("demo_listener"))
         assert first == second
 
     def test_different_handles_give_different_taste(self) -> None:
         oracle = OfflineOracle()
-        a = run(oracle.taste_vector("jpaquay"))
+        a = run(oracle.taste_vector("demo_listener"))
         b = run(oracle.taste_vector("someone-else-entirely"))
         assert a.top_artists != b.top_artists
 
     def test_taste_declares_itself_as_offline_and_stays_modest(self) -> None:
-        taste = run(OfflineOracle().taste_vector("jpaquay"))
+        taste = run(OfflineOracle().taste_vector("demo_listener"))
         assert taste.source == "offline"
         assert 0.0 < taste.confidence <= 0.45  # synthetic, and says so
         assert taste.scrobble_count == 0
@@ -633,7 +633,7 @@ class TestOfflineOracle:
     @pytest.mark.parametrize("theme", list(THEMES))
     def test_every_theme_yields_a_usable_pool(self, theme: str) -> None:
         oracle = OfflineOracle()
-        taste = run(oracle.taste_vector("jpaquay"))
+        taste = run(oracle.taste_vector("demo_listener"))
         pool = run(
             oracle.candidates(
                 taste=taste,
@@ -666,7 +666,7 @@ class TestOfflineOracle:
         self, left: str, right: str
     ) -> None:
         oracle = OfflineOracle()
-        taste = run(oracle.taste_vector("jpaquay"))
+        taste = run(oracle.taste_vector("demo_listener"))
         seeds = offline_theme_tags("petrichor")
 
         def pool_for(corridor_id: str) -> set[str]:
@@ -689,7 +689,7 @@ class TestOfflineOracle:
 
     def test_the_corridor_actually_lands_where_it_should(self) -> None:
         oracle = OfflineOracle()
-        taste = run(oracle.taste_vector("jpaquay"))
+        taste = run(oracle.taste_vector("demo_listener"))
         pool = run(
             oracle.candidates(
                 taste=taste,
@@ -704,7 +704,7 @@ class TestOfflineOracle:
 
     def test_the_per_artist_cap_is_respected(self) -> None:
         oracle = OfflineOracle(per_artist_cap=1)
-        taste = run(oracle.taste_vector("jpaquay"))
+        taste = run(oracle.taste_vector("demo_listener"))
         pool = run(
             oracle.candidates(
                 taste=taste,
@@ -764,7 +764,7 @@ class TestOfflineOracle:
 
     def test_the_pool_is_stable_across_runs(self) -> None:
         oracle = OfflineOracle()
-        taste = run(oracle.taste_vector("jpaquay"))
+        taste = run(oracle.taste_vector("demo_listener"))
         args = dict(taste=taste, seed_tags=offline_theme_tags("sirocco"),
                     corridor=offline_corridor("global"), limit=15)
         first = [t.key for t in run(oracle.candidates(**args))]
@@ -809,7 +809,7 @@ class TestLastfmOracleOffline:
         from app.lastfm.oracle import LastfmOracle
 
         oracle = LastfmOracle(settings=_FakeSettings())
-        taste = run(oracle.taste_vector("jpaquay"))
+        taste = run(oracle.taste_vector("demo_listener"))
         assert taste.top_artists == []
         assert taste.confidence == 0.0
         assert not oracle.ledger.clean
@@ -880,7 +880,7 @@ class TestAuthUrl:
 
 class TestSecretsDiscipline:
     def test_a_session_never_prints_its_key(self) -> None:
-        session = LastfmSession(username="jpaquay", session_key="d41d8cd98f00b204e980")
+        session = LastfmSession(username="demo_listener", session_key="d41d8cd98f00b204e980")
         assert "d41d8cd98f00b204e980" not in repr(session)
         assert "d41d8cd98f00b204e980" not in str(session)
         assert "***" in repr(session)
@@ -897,7 +897,7 @@ class TestSecretsDiscipline:
 
     def test_an_empty_session_key_is_rejected(self) -> None:
         with pytest.raises(ValueError):
-            LastfmSession(username="jpaquay", session_key="   ")
+            LastfmSession(username="demo_listener", session_key="   ")
 
 
 class TestTokenVault:
@@ -908,7 +908,7 @@ class TestTokenVault:
 
     def test_round_trip_and_delete(self) -> None:
         vault = InMemoryTokenVault()
-        session = LastfmSession(username="jpaquay", session_key="abc123")
+        session = LastfmSession(username="demo_listener", session_key="abc123")
 
         async def scenario() -> None:
             assert await vault.get("user-1") is None
@@ -952,4 +952,4 @@ class TestPairingErrorBodies:
     def test_a_healthy_body_passes(self) -> None:
         from app.lastfm.pairing import _raise_for_error
 
-        _raise_for_error({"session": {"name": "jpaquay", "key": "abc"}}, step="auth.getSession")
+        _raise_for_error({"session": {"name": "demo_listener", "key": "abc"}}, step="auth.getSession")

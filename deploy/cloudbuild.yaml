@@ -135,9 +135,9 @@ steps:
         fi
         IMAGE="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}"
         sed \
-          -e "s|IMAGE_URL|$${IMAGE}|g" \
-          -e "s|PROJECT_NUMBER|$${PROJECT_NUMBER}|g" \
-          -e "s|PROJECT_ID|${PROJECT_ID}|g" \
+          -e "s|__IMAGE_URL__|$${IMAGE}|g" \
+          -e "s|__PROJECT_NUMBER__|$${PROJECT_NUMBER}|g" \
+          -e "s|__PROJECT_ID__|${PROJECT_ID}|g" \
           deploy/cloudrun.yaml > /workspace/cloudrun.rendered.yaml
         echo "--- rendered manifest (secret REFERENCES only, no values) ---"
         cat /workspace/cloudrun.rendered.yaml
