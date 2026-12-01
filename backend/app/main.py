@@ -179,8 +179,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(legacy_router)
 
-    if getattr(settings, "bridge_enabled", False) or getattr(settings, "bridge_only", False):
-
     if not getattr(settings, "bridge_only", False):
         # --- built by parallel workers; each may not exist yet ------------
         _mount(app, "backend.app.routes.sky", label="sky")
