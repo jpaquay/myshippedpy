@@ -55,6 +55,8 @@ __all__ = [
     "FUNCTIONS",
     "AGENT_FUNCTIONS",
     "RENDERER_FUNCTIONS",
+    "WRITE_FUNCTION_IDS",
+    "function_writes",
     "FN_SELECT_THEME",
     "FN_SELECT_GENRE",
     "FN_SET_CORRIDOR_WIDTH",
@@ -65,6 +67,8 @@ __all__ = [
     "FN_OPEN_ALMANAC_ENTRY",
     "FN_REFRESH_SKY",
     "FN_RETRY",
+    "FN_OPEN_TELEMETRY_TRACE",
+    "FN_REFRESH_TELEMETRY",
     "FN_SCROLL_TO_TRACK",
     "FN_FORMAT_SIGNED",
     "SKY_DIM_WEIGHTS",
@@ -201,6 +205,8 @@ FN_EXPLAIN_DIMENSION: Final[str] = "barogroove.explainDimension"
 FN_OPEN_ALMANAC_ENTRY: Final[str] = "barogroove.openAlmanacEntry"
 FN_REFRESH_SKY: Final[str] = "barogroove.refreshSky"
 FN_RETRY: Final[str] = "barogroove.retry"
+FN_OPEN_TELEMETRY_TRACE: Final[str] = "barogroove.openTelemetryTrace"
+FN_REFRESH_TELEMETRY: Final[str] = "barogroove.refreshTelemetry"
 
 # Agent -> renderer direction (callRendererFunction).
 FN_SCROLL_TO_TRACK: Final[str] = "barogroove.scrollToTrack"
@@ -339,6 +345,19 @@ AGENT_FUNCTIONS: Final[dict[str, FunctionDefinition]] = {
         allowed_callers="rendererOnly",
         requires_user_activation=True,
     ),
+    FN_OPEN_TELEMETRY_TRACE: FunctionDefinition(
+        description="Open a detailed trace inspection view for a recorded AI trajectory.",
+        parameters=_obj({"trajectoryId": _STR, "surfaceId": _STR}, ["trajectoryId"]),
+        returns={"type": "object"},
+        allowed_callers="rendererOnly",
+        requires_user_activation=True,
+    ),
+    FN_REFRESH_TELEMETRY: FunctionDefinition(
+        description="Refresh the live AI Observability Telemetry Inspector surface.",
+        parameters=_obj({"surface": _STR, "surfaceId": _STR}),
+        returns={"type": "object"},
+        allowed_callers="rendererOrAgent",
+    ),
 }
 
 RENDERER_FUNCTIONS: Final[dict[str, FunctionDefinition]] = {
@@ -368,6 +387,63 @@ RENDERER_FUNCTIONS: Final[dict[str, FunctionDefinition]] = {
 }
 
 FUNCTIONS: Final[dict[str, FunctionDefinition]] = {**AGENT_FUNCTIONS, **RENDERER_FUNCTIONS}
+
+# --------------------------------------------------------------------------- #
+# Which functions WRITE -- declared here, once, in Python
+# --------------------------------------------------------------------------- #
+#
+# Plan item 11, UX_IA_SPEC.md 6.5. The user's policy is: read and select
+# freely, confirm before anything that writes. Two things follow from putting
+# the classification *here* rather than in Dart:
+#
+#   1. There is no list of function names in the Flutter app. The renderer asks
+#      the backend which functions write (``GET /api/advisor/tools``, and
+#      ``metadata.extensions.barogroove.functionWrites`` in this catalog) and
+#      renders a confirmation card for the ones that do. Adding a sixth write
+#      is a Python change and nothing else.
+#   2. The flag is *advisory to the UI only*. It decides whether the client
+#      expects to be asked; it does not decide whether the write happens. The
+#      refusal lives in ``backend/app/mcp/confirm.py`` and fires on the server
+#      for every transport, so a client that ignores this flag entirely still
+#      cannot execute a write without a server-issued ticket.
+#
+# MCP *tools* carry the same flag on their own declaration -- ``ToolSpec`` in
+# ``backend/app/mcp/manifest.py`` already has ``read_only``, and
+# ``ToolSpec.writes`` is its inverse. ``forge_playlist`` is a tool, not an
+# agent function, and is covered there.
+WRITE_FUNCTION_IDS: Final[frozenset[str]] = frozenset(
+    {
+        # Taste feedback is persisted and steers the next forge.
+        FN_TRACK_FEEDBACK,
+        # Produces and stores a playlist.
+        FN_FORGE,
+    }
+)
+
+
+def function_writes(name: str) -> bool:
+    """True when invoking ``name`` changes state the user would want to approve.
+
+    Accepts the catalog id (``barogroove.trackFeedback``), the bare camelCase
+    spelling (``trackFeedback``) or the snake_case one (``track_feedback``), so
+    the answer does not depend on which vocabulary the caller happens to use.
+    Unknown names are reported as writes: the safe default when nobody has
+    declared otherwise.
+    """
+    if name in WRITE_FUNCTION_IDS:
+        return True
+    if name in FUNCTIONS:
+        return False
+
+    def _norm(value: str) -> str:
+        tail = value.rsplit(".", 1)[-1]
+        return tail.replace("_", "").lower()
+
+    target = _norm(name)
+    for declared in FUNCTIONS:
+        if _norm(declared) == target:
+            return declared in WRITE_FUNCTION_IDS
+    return True
 
 
 def function_definition(name: str) -> FunctionDefinition:
@@ -469,6 +545,7 @@ _ALL_FEATURE = [
     "TrackList",
     "RationaleCard",
     "AlmanacTimeline",
+    "TelemetryInspector",
     "Notice",
     "Stack",
 ]
@@ -619,9 +696,22 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
             "axisNote": _dyn("String", "'Axis 1 of 2 - the weather register'."),
             "helpText": _dyn("String", "One line on what the axis does."),
             "selectedThemeId": _dyn("String", "Currently selected theme id."),
+            # A renderer that ships ThemeChips as one self-drawing widget has no
+            # ThemeChip prototype to expand, so it binds the array directly.
+            # Both forms are declared and both are always emitted: see the note
+            # in surfaces.build_themes_surface.
+            "items": _dyn(
+                "Array",
+                "The theme array itself, for renderers that draw the whole list "
+                "rather than expanding the `chips` template. Each item carries "
+                "id, name, tagline, icon, palette{} and selected.",
+            ),
+            "selected": _dyn("String", "Selected theme id, beside `items`."),
+            "title": _dyn("String", "Axis label, beside `items`."),
+            "action": _action("Select the tapped theme.", FN_SELECT_THEME),
         },
         required=["chips"],
-        bindable=["label", "axisNote", "helpText", "selectedThemeId"],
+        bindable=["label", "axisNote", "helpText", "selectedThemeId", "items", "selected", "title"],
         actions=[FN_SELECT_THEME],
         design="Chips are pill-shaped, bordered, and tint with their own accentSoft.",
     ),
@@ -632,6 +722,12 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
             "themeId": _dyn("String", "Theme id."),
             "name": _dyn("String", "Display name."),
             "tagline": _dyn("String", "Six-word promise."),
+            "icon": _dyn(
+                "String",
+                "Semantic icon token from palette.THEME_ICONS (e.g. 'water_drop'). "
+                "The renderer maps token -> glyph through a static table; it must "
+                "not guess a glyph from the theme id.",
+            ),
             "swatchAccent": _dyn("String", "#RRGGBB accent for the swatch."),
             "swatchSoft": _dyn("String", "#RRGGBB soft fill when selected."),
             "swatchInk": _dyn("String", "#RRGGBB text colour on the soft fill."),
@@ -640,7 +736,7 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
         },
         required=["themeId", "onSelect"],
         allowed_parents=["ThemeChips"],
-        bindable=["themeId", "name", "tagline", "swatchAccent", "swatchSoft", "swatchInk", "selected"],
+        bindable=["themeId", "name", "tagline", "icon", "swatchAccent", "swatchSoft", "swatchInk", "selected"],
         actions=[FN_SELECT_THEME],
     ),
     # ------------------------------------------------------------- feature 3 --
@@ -665,11 +761,27 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
             "crossingLabel": _dyn("String", "Live crossing readout: 'Petrichor x krautrock'."),
             "width": _dyn("Number", "0..1 corridor width."),
             "widthLabel": _dyn("String", "'tight' | 'balanced' | 'loose'."),
+            # Self-drawing form, exactly as on ThemeChips above. A renderer with
+            # no GenreOption builder never expands `options`; it reads the
+            # corridors out of `items`. Both forms are declared and both are
+            # always emitted -- see surfaces.build_themes_surface.
+            "items": _dyn(
+                "Array",
+                "The corridor array itself, for renderers that draw the whole "
+                "list rather than expanding the `options` template. Each item "
+                "carries genreId, name, description, tags and selected.",
+            ),
+            "selected": _dyn("String", "Selected corridor id, beside `items`."),
+            "title": _dyn("String", "Axis label, beside `items`."),
+            "action": _action("Select the tapped corridor.", FN_SELECT_GENRE),
             "onWidthChange": _action("Change the corridor width.", FN_SET_CORRIDOR_WIDTH),
             "onForge": _action("Commit the crossing and forge.", FN_FORGE),
         },
         required=["options"],
-        bindable=["label", "axisNote", "helpText", "selectedGenreId", "crossingLabel", "width", "widthLabel"],
+        bindable=[
+            "label", "axisNote", "helpText", "selectedGenreId", "crossingLabel",
+            "width", "widthLabel", "items", "selected", "title",
+        ],
         actions=[FN_SELECT_GENRE, FN_SET_CORRIDOR_WIDTH, FN_FORGE],
         design="Panel with borderStrong hairline and its own heading; never inline with chips.",
     ),
@@ -708,9 +820,18 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
             "durationDisplay": _dyn("String", "Total running time, e.g. '58 min'."),
             "arcLegend": _dyn("StringList", "Ordered arc role legend."),
             "showWhy": _dyn("Boolean", "Show the per-track rationale line (default true)."),
+            # Self-drawing form, exactly as on ThemeChips.
+            "items": _dyn(
+                "Array",
+                "The track array itself, for renderers that draw the whole list "
+                "rather than expanding the `rows` template.",
+            ),
         },
         required=["rows"],
-        bindable=["title", "subtitle", "trackCount", "durationDisplay", "arcLegend", "showWhy"],
+        bindable=[
+            "title", "subtitle", "trackCount", "durationDisplay", "arcLegend",
+            "showWhy", "items",
+        ],
         actions=[FN_TRACK_FEEDBACK, FN_OPEN_TRACK],
         design="Peak row gets the gold hairline. Everything else is slate on white.",
     ),
@@ -772,6 +893,7 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
             "emphasis": _dyn("String", "'hero' (default) | 'inline' when re-shown lower down."),
             "themeName": _dyn("String", "Active theme name."),
             "genreName": _dyn("String", "Active corridor name."),
+
             "onExplainDimension": _action(
                 "Drill into one sky dimension from the evidence list.",
                 FN_EXPLAIN_DIMENSION,
@@ -805,9 +927,22 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
             "groupBy": _dyn("String", "'season' (default) | 'year' | 'theme'."),
             "emptyMessage": _dyn("String", "Shown when there are no past forges yet."),
             "entryCount": _dyn("Number", "Number of entries."),
+            # Self-drawing form, exactly as on ThemeChips. It rides under
+            # `items` and not `entries` because `entries` is already the
+            # template; a renderer with no AlmanacEntry builder reads `items`.
+            "items": _dyn(
+                "Array",
+                "The almanac entry array itself, for renderers that draw the "
+                "whole timeline rather than expanding the `entries` template.",
+            ),
+            "retrospective": _dyn("String", "Section subtitle, beside `items`."),
+            "action": _action("Re-open the tapped forge.", FN_OPEN_ALMANAC_ENTRY),
         },
         required=["entries"],
-        bindable=["title", "subtitle", "groupBy", "emptyMessage", "entryCount"],
+        bindable=[
+            "title", "subtitle", "groupBy", "emptyMessage", "entryCount",
+            "items", "retrospective",
+        ],
         actions=[FN_OPEN_ALMANAC_ENTRY],
     ),
     "AlmanacEntry": _component(
@@ -835,6 +970,57 @@ COMPONENTS: Final[dict[str, dict[str, Any]]] = {
             "themeId", "themeName", "genreName", "accent", "headline", "trackCount",
         ],
         actions=[FN_OPEN_ALMANAC_ENTRY],
+    ),
+    "TelemetryInspector": _component(
+        "TelemetryInspector",
+        purpose="Real-time AI Observability inspector showing trajectories, token usage, latency, and semantic memories.",
+        properties={
+            "entries": _children("Template ChildList over telemetry trajectory entries."),
+            "title": _dyn("String", "Inspector title."),
+            "subtitle": _dyn("String", "Inspector subtitle."),
+            "totalAiCalls": _dyn("Number", "Total AI calls recorded."),
+            "totalTokens": _dyn("Number", "Total tokens consumed."),
+            "activeSessions": _dyn("Number", "Active user sessions count."),
+            "storedMemories": _dyn("Number", "Stored semantic memories count."),
+            "avgLatencyMs": _dyn("Number", "Average turn latency in ms."),
+            # Self-drawing form, exactly as on ThemeChips. Under `items` and not
+            # `entries` because `entries` is already the template.
+            "items": _dyn(
+                "Array",
+                "The trajectory array itself, for renderers that draw the whole "
+                "list rather than expanding the `entries` template.",
+            ),
+            "onRefresh": _action("Refresh telemetry stream.", FN_REFRESH_TELEMETRY),
+        },
+        required=["entries"],
+        bindable=[
+            "title", "subtitle", "totalAiCalls", "totalTokens",
+            "activeSessions", "storedMemories", "avgLatencyMs", "items",
+        ],
+        actions=[FN_REFRESH_TELEMETRY, FN_OPEN_TELEMETRY_TRACE],
+    ),
+    "TelemetryEntry": _component(
+        "TelemetryEntry",
+        purpose="One AI trajectory row in the TelemetryInspector.",
+        properties={
+            "trajectoryId": _dyn("String", "Trajectory identifier."),
+            "surface": _dyn("String", "Originating surface (advisor, dataviz, forge, a2ui, mcp)."),
+            "endpoint": _dyn("String", "Endpoint or tool name."),
+            "executionPath": _dyn("String", "Execution path (vertex-ai, semantic-fallback, deterministic-fallback)."),
+            "latencyMs": _dyn("Number", "Turn latency in ms."),
+            "totalTokens": _dyn("Number", "Total tokens used."),
+            "traceId": _dyn("String", "W3C trace ID."),
+            "createdAt": _dyn("String", "ISO-8601 timestamp."),
+            "status": _dyn("String", "ok | error."),
+            "onOpen": _action("Inspect full trace.", FN_OPEN_TELEMETRY_TRACE),
+        },
+        required=["trajectoryId", "onOpen"],
+        allowed_parents=["TelemetryInspector"],
+        bindable=[
+            "trajectoryId", "surface", "endpoint", "executionPath",
+            "latencyMs", "totalTokens", "traceId", "createdAt", "status",
+        ],
+        actions=[FN_OPEN_TELEMETRY_TRACE],
     ),
 }
 
@@ -891,6 +1077,7 @@ CATALOG: Final[dict[str, Any]] = {
                     "GenreOption",
                     "TrackRow",
                     "AlmanacEntry",
+                    "TelemetryEntry",
                 ],
                 "chromeComponents": ["Stack", "Notice"],
                 "skyDimensions": list(SKY_DIMS),
@@ -906,6 +1093,16 @@ CATALOG: Final[dict[str, Any]] = {
                 "themeIntent": dict(THEME_INTENT),
                 "agentFunctions": sorted(AGENT_FUNCTIONS),
                 "rendererFunctions": sorted(RENDERER_FUNCTIONS),
+                # Item 11 / spec 6.5. Carried in the catalog so the renderer
+                # never has to know a list of names: `writeFunctions` is the
+                # short answer, `functionWrites` the per-function one. The
+                # actual gate is server-side (backend/app/mcp/confirm.py) --
+                # these are what let the UI put a confirmation card in front
+                # of a write instead of discovering the refusal afterwards.
+                "writeFunctions": sorted(WRITE_FUNCTION_IDS),
+                "functionWrites": {
+                    name: name in WRITE_FUNCTION_IDS for name in sorted(FUNCTIONS)
+                },
             }
         },
     },

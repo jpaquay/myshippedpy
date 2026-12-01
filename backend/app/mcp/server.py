@@ -354,9 +354,18 @@ async def _guard(
     their own code derived from the class name, so ``ThemeNotFound`` surfaces as
     ``theme_not_found`` rather than as a generic failure.
     """
+    import time
+    import uuid
+
+    started = time.perf_counter()
+    status_str = "ok"
+    err_msg: str | None = None
     try:
-        return await body()
+        result = await body()
+        return result
     except Exception as exc:  # noqa: BLE001 - the boundary. Nothing propagates past here.
+        status_str = "error"
+        err_msg = str(exc)
         code = "tool_failed"
         with contextlib.suppress(Exception):
             from ..errors import BarogrooveError
@@ -375,6 +384,53 @@ async def _guard(
             error=ToolError(code=code, message=message, detail=type(exc).__name__),
         )
         return _pack(payload, headline=f"BAROGROOVE could not complete {tool_name}.")
+    finally:
+        with contextlib.suppress(Exception):
+            from ..identity import ANONYMOUS_USER_ID
+            from ..telemetry.models import TokenUsageMetrics, ToolExecutionStep, TrajectoryRecord
+            from ..telemetry.store import get_telemetry_store
+            from ..telemetry.tracing import emit_telemetry_log, get_gcp_trace, get_span_id, get_trace_id
+
+            elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            sys_inst = f"BaroGroove MCP Server Tool Dispatcher: Execute tool '{tool_name}'."
+            user_prompt_str = f"MCP tool call: {tool_name}"
+            tu = TokenUsageMetrics.from_vertex_or_estimate(None, sys_inst, user_prompt_str, headline)
+            traj = TrajectoryRecord(
+                trajectory_id=f"traj_mcp_{uuid.uuid4().hex[:12]}",
+                session_id=f"sess_mcp_{uuid.uuid4().hex[:8]}",
+                conversation_id=f"conv_mcp_{uuid.uuid4().hex[:8]}",
+                # TENANCY. Was a hardcoded ``"demo"``, so every MCP tool call
+                # in the process was filed against the demo tenant regardless
+                # of who triggered it. This transport carries no end-user
+                # identity, so say that explicitly instead of naming a real
+                # tenant. If MCP ever gains a caller identity, thread it here.
+                user_id=ANONYMOUS_USER_ID,
+                surface="mcp",
+                endpoint=f"MCP {tool_name}",
+                trace_id=get_trace_id(),
+                span_id=get_span_id(),
+                gcp_trace=get_gcp_trace(),
+                requested_model="gemini-4-hydrogen",
+                execution_path="deterministic-fallback",
+                latency_ms=elapsed_ms,
+                token_usage=tu,
+                system_instruction=sys_inst,
+                user_prompt=user_prompt_str,
+                parsed_plan={"tool_name": tool_name, "headline": headline},
+                tool_steps=[
+                    ToolExecutionStep(
+                        tool_name=tool_name,
+                        arguments={"tool": tool_name},
+                        result_summary=headline,
+                        status=status_str,
+                        latency_ms=elapsed_ms,
+                    )
+                ],
+                status=status_str,
+                error_message=err_msg,
+            )
+            get_telemetry_store().save_trajectory_sync(traj)
+            emit_telemetry_log(traj)
 
 
 # ======================================================================================
@@ -682,6 +738,56 @@ async def _run_save_playlist(args: SavePlaylistInput) -> Any:
 # ======================================================================================
 
 
+def _confirmation_refusal(
+    tool_name: str,
+    arguments: dict[str, Any],
+    token: str | None,
+) -> Any:
+    """Refuse a write that has not been confirmed, or return ``None`` to proceed.
+
+    Plan item 11. The MCP transport is a first-class client of this server --
+    an agent runtime holding a valid bearer token can call ``tools/call`` with
+    no BAROGROOVE UI anywhere in the picture. If the confirmation step only
+    existed in Flutter, that caller would forge and save at will. So the same
+    gate that the REST assistant path uses is applied here, to the two tools
+    whose ``ToolSpec.writes`` is ``True``.
+
+    The refusal is a normal, well-formed tool result with ``ok=False`` and
+    ``error.code == "confirmation_required"``, carrying the single-use ticket.
+    A caller that wants the write asks the user and calls again with
+    ``confirmation_token``. There is no flag that switches this off.
+    """
+    from .confirm import ConfirmationInvalid, ConfirmationRequired, require_confirmation
+
+    spec = tool_spec(tool_name)
+    try:
+        require_confirmation(
+            tool_name,
+            arguments=arguments,
+            token=token,
+            title=spec.title,
+        )
+    except ConfirmationRequired as need:
+        payload = spec.output_model(
+            ok=False,
+            tool=tool_name,
+            error=ToolError(
+                code=need.code,
+                message=need.message,
+                detail=need.ticket.token,
+            ),
+        )
+        return _pack(payload, f"{spec.title} — confirmation required")
+    except ConfirmationInvalid as bad:
+        payload = spec.output_model(
+            ok=False,
+            tool=tool_name,
+            error=ToolError(code=bad.code, message=bad.message),
+        )
+        return _pack(payload, f"{spec.title} — not confirmed")
+    return None
+
+
 def _register_tools(server: Any) -> None:
     """Attach the five tools.
 
@@ -748,9 +854,32 @@ def _register_tools(server: Any) -> None:
         length: int = 18,
         label: str | None = None,
         seed: int | None = None,
+        confirmation_token: str | None = None,
     ):
         # No `lastfm_user` parameter: taste is resolved from the authenticated
         # principal's paired account inside _run_forge_playlist.
+        #
+        # `confirmation_token` is the write gate (plan item 11). Forging is a
+        # write, so the first call is refused with a single-use ticket and the
+        # second call spends it. The gate is on the WRAPPER, which is what an
+        # MCP client reaches, rather than in `_run_forge_playlist`, which is
+        # the tool body and is also reached by the confirmed paths.
+        refusal = _confirmation_refusal(
+            "forge_playlist",
+            {
+                "lat": lat,
+                "lon": lon,
+                "theme": theme,
+                "genre": genre,
+                "length": length,
+                "label": label,
+                "seed": seed,
+            },
+            confirmation_token,
+        )
+        if refusal is not None:
+            return refusal
+
         return await _run_forge_playlist(
             ForgePlaylistInput.model_validate(
                 {
@@ -776,9 +905,21 @@ def _register_tools(server: Any) -> None:
     async def save_playlist(
         playlist_id: str,
         sink: str = "auto",
+        confirmation_token: str | None = None,
     ):
         # No `user_id` parameter. The owner is the verified bearer of the
         # request, resolved inside _run_save_playlist via require_principal().
+        #
+        # Writing to somebody's Spotify account is the most consequential
+        # thing this server does, so it carries the same gate as forging.
+        refusal = _confirmation_refusal(
+            "save_playlist",
+            {"playlist_id": playlist_id, "sink": sink},
+            confirmation_token,
+        )
+        if refusal is not None:
+            return refusal
+
         return await _run_save_playlist(
             SavePlaylistInput.model_validate({"playlist_id": playlist_id, "sink": sink})
         )

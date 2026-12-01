@@ -60,12 +60,15 @@ class DefaultFirebaseOptions {
   // WEB — served from bg.netdev.be via Firebase Hosting
   // -------------------------------------------------------------------------
   static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'REPLACE_ME_WEB_API_KEY',
-    appId: 'REPLACE_ME_WEB_APP_ID', // 1:000000000000:web:0000000000000000
-    messagingSenderId: 'REPLACE_ME_SENDER_ID',
-    projectId: 'REPLACE_ME_PROJECT_ID',
-    authDomain: 'REPLACE_ME_PROJECT_ID.firebaseapp.com',
-    storageBucket: 'REPLACE_ME_PROJECT_ID.appspot.com',
+    apiKey: String.fromEnvironment(
+      'BG_FIREBASE_WEB_API_KEY',
+      defaultValue: 'REPLACE_ME_WEB_API_KEY',
+    ),
+    appId: '1:565491848800:web:2b07f52bde4bf69ce29505', // 1:000000000000:web:0000000000000000
+    messagingSenderId: '565491848800',
+    projectId: 'netdev-firebase',
+    authDomain: 'netdev-firebase.firebaseapp.com',
+    storageBucket: 'netdev-firebase.firebasestorage.app',
     // Remember to add bg.netdev.be to Firebase Auth → Settings → Authorised
     // domains, or the Google sign-in popup will be rejected in production.
   );
@@ -76,9 +79,9 @@ class DefaultFirebaseOptions {
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'REPLACE_ME_ANDROID_API_KEY',
     appId: 'REPLACE_ME_ANDROID_APP_ID',
-    messagingSenderId: 'REPLACE_ME_SENDER_ID',
-    projectId: 'REPLACE_ME_PROJECT_ID',
-    storageBucket: 'REPLACE_ME_PROJECT_ID.appspot.com',
+    messagingSenderId: '565491848800',
+    projectId: 'netdev-firebase',
+    storageBucket: 'netdev-firebase.firebasestorage.app',
   );
 
   // -------------------------------------------------------------------------
@@ -87,9 +90,9 @@ class DefaultFirebaseOptions {
   static const FirebaseOptions ios = FirebaseOptions(
     apiKey: 'REPLACE_ME_IOS_API_KEY',
     appId: 'REPLACE_ME_IOS_APP_ID',
-    messagingSenderId: 'REPLACE_ME_SENDER_ID',
-    projectId: 'REPLACE_ME_PROJECT_ID',
-    storageBucket: 'REPLACE_ME_PROJECT_ID.appspot.com',
+    messagingSenderId: '565491848800',
+    projectId: 'netdev-firebase',
+    storageBucket: 'netdev-firebase.firebasestorage.app',
     iosBundleId: 'be.netdev.bg.barogroove',
   );
 
@@ -99,9 +102,9 @@ class DefaultFirebaseOptions {
   static const FirebaseOptions macos = FirebaseOptions(
     apiKey: 'REPLACE_ME_MACOS_API_KEY',
     appId: 'REPLACE_ME_MACOS_APP_ID',
-    messagingSenderId: 'REPLACE_ME_SENDER_ID',
-    projectId: 'REPLACE_ME_PROJECT_ID',
-    storageBucket: 'REPLACE_ME_PROJECT_ID.appspot.com',
+    messagingSenderId: '565491848800',
+    projectId: 'netdev-firebase',
+    storageBucket: 'netdev-firebase.firebasestorage.app',
     iosBundleId: 'be.netdev.bg.barogroove',
   );
 }

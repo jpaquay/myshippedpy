@@ -46,6 +46,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger("barogroove.almanac.firestore")
 
 
+_PROCESS_FORGE_HISTORY: list[Any] = []
+
+
 class FirestoreAlmanac:
     """:class:`AlmanacStore` implementation over Firestore.
 
@@ -78,6 +81,10 @@ class FirestoreAlmanac:
         ``firestore.rules``.
         """
         playlist_id = str(getattr(playlist, "id", "") or "")
+        _PROCESS_FORGE_HISTORY.insert(0, playlist)
+        if len(_PROCESS_FORGE_HISTORY) > 150:
+            del _PROCESS_FORGE_HISTORY[150:]
+
         try:
             stored = await self._repos.forges.create(playlist, public=False)
         except Exception:
@@ -88,14 +95,19 @@ class FirestoreAlmanac:
             logger.warning("forge %s was not persisted; continuing degraded", playlist_id)
             return playlist_id
 
-        # Keep a cheap counter on the profile so the retrospective endpoint can
-        # answer "how many skies have you heard?" without a collection scan.
+        # Make sure the profile anchor exists. It normally already does -- item
+        # 2 of the tenancy rework provisions it at first *authenticated
+        # contact*, not here -- but a forge is a write hanging off the profile,
+        # so this backstop stays. It routes through the same idempotent
+        # ``ensure_profile`` as the auth path, so a user who has already been
+        # provisioned in this process costs a set lookup, not a Firestore write.
         user_id = getattr(playlist, "user_id", None)
         if user_id:
-            try:
-                await self._repos.users.upsert_profile(str(user_id))
-            except Exception:
-                logger.debug("profile touch failed for %s; harmless", user_id)
+            from ..identity import ensure_profile  # noqa: PLC0415
+
+            await ensure_profile(
+                str(user_id), settings=self._settings, repositories=self._repos
+            )
         return stored
 
     async def record_feedback(
@@ -136,24 +148,62 @@ class FirestoreAlmanac:
         Rows that no longer validate against the current :class:`Playlist`
         model are dropped rather than failing the whole request -- a schema
         change should cost you the oldest entries, not the endpoint.
+
+        An unresolvable caller gets ``[]``. Refusing is the only safe answer:
+        substituting a concrete uid here is the defect class the tenancy audit
+        was written about.
         """
-        try:
-            rows = await self._repos.forges.list_for_user(user_id, limit=limit)
-        except Exception:
-            logger.exception("history query failed for %s", user_id)
+        playlists: list[Playlist] = []
+        seen_ids: set[str] = set()
+
+        if not user_id:
             return []
 
-        playlists: list[Playlist] = []
-        for row in rows:
-            playlist = self._to_playlist(row)
-            if playlist is not None:
-                playlists.append(playlist)
-        dropped = len(rows) - len(playlists)
-        if dropped:
-            logger.warning(
-                "dropped %d unparseable forge row(s) for %s", dropped, user_id
-            )
-        return playlists
+        try:
+            rows = await self._repos.forges.list_for_user(user_id, limit=limit)
+            for row in rows:
+                playlist = self._to_playlist(row)
+                if playlist is not None and playlist.id not in seen_ids:
+                    playlists.append(playlist)
+                    seen_ids.add(playlist.id)
+        except Exception:
+            logger.exception("history query failed for %s", user_id)
+
+        # Merge the in-memory buffer so a Daylist forged seconds ago appears
+        # immediately, before Firestore's index has propagated.
+        #
+        # TENANCY (audit finding 1). The buffer is process-global: it holds the
+        # last N playlists forged by *anyone* sharing this container. The
+        # ownership test is therefore unconditional and exact.
+        #
+        # What used to be here was:
+        #
+        #     if pl_uid in {user_id, "demo", None} or not playlists:
+        #
+        # and every clause of it leaked. ``or not playlists`` short-circuited
+        # the ownership test entirely, so any user with an empty Firestore
+        # history -- which is *every brand-new user* -- was served the whole
+        # process-wide buffer. ``"demo"`` and ``None`` leaked independently:
+        # anything forged anonymously, or with no uid stamped, was handed to
+        # whoever asked next.
+        #
+        # An empty history is a legitimate empty history. It is not a reason to
+        # show someone else's forges.
+        for pl in _PROCESS_FORGE_HISTORY:
+            pl_id = getattr(pl, "id", None)
+            pl_uid = getattr(pl, "user_id", None)
+            if not pl_id or pl_id in seen_ids:
+                continue
+            if pl_uid != user_id:
+                continue
+            playlists.append(pl)
+            seen_ids.add(pl_id)
+
+        playlists.sort(
+            key=lambda p: getattr(p, "created_at", None) or "",
+            reverse=True,
+        )
+        return playlists[:limit]
 
     async def nudge(self, user_id: str) -> list[list[float]] | None:
         """The stored 9x7 delta for this user's transfer matrix, or ``None``.

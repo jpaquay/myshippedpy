@@ -1,18 +1,32 @@
-# Keep the build context small and secrets out of the image.
+# BAROGROOVE container build exclusions (.dockerignore)
+.git
+.github/
+.gitignore
 .venv/
+venv/
+.env
+.env.*
+!.env.example
+.firebaserc
+*.pem
+*.key
+*-service-account.json
+*credentials*.json
+*adc*.json
+*.log
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
-.ruff_cache/
 .mypy_cache/
-.git/
-.env
-*.log
-
-# The Flutter app is served by Firebase Hosting, not by the container.
-flutter_app/
+.ruff_cache/
+.cache/
+.coverage
+htmlcov/
+.firebase/
+firebase_cfg/
 frontend/
 tests/
+docs/
 deploy/
-firebase_cfg/
 *.md

@@ -58,6 +58,17 @@ class Settings(BaseSettings):
     gcp_region: str = "europe-west1"  # user standard, non-negotiable
     use_secret_manager: bool = False
 
+    # --- gemini 4 (hydrogen + neon) ----------------------------------------
+    #: Fast executor for live voice/tap Forge turns and interactive UI prompts.
+    gemini_fast_model: str = "gemini-4-hydrogen"
+    #: Frontier analytical model for DataViz QnA and multi-constraint synthesis.
+    gemini_deep_model: str = "gemini-4-neon"
+    #: Thinking budgets: low/medium/high/xhigh (never minimal on Gemini 4).
+    gemini_fast_thinking_level: Literal["low", "medium", "high", "xhigh"] = "low"
+    gemini_deep_thinking_level: Literal["low", "medium", "high", "xhigh"] = "medium"
+    #: Primary Vertex AI endpoint location ("global" or regional e.g. "europe-west1").
+    vertex_ai_location: str = "global"
+
     # --- firebase ----------------------------------------------------------
     firebase_project_id: str = ""
     firebase_web_api_key: str = ""
@@ -90,6 +101,16 @@ class Settings(BaseSettings):
     #: Independent of `mcp_enabled`: this governs how the endpoint behaves when
     #: it is served, not whether it is served.
     mcp_require_auth: bool = True
+
+    # --- bridge / IAP ------------------------------------------------------
+    bridge_enabled: bool = False
+    bridge_only: bool = False
+    bridge_allow_writes: bool = False
+    bridge_owner_uid: str = ""
+    bridge_lastfm_user: str = ""
+    bridge_allowed_principals: str = ""
+    bridge_expected_audience: str = ""
+    iap_expected_audience: str = ""
 
     # --- open-meteo --------------------------------------------------------
     open_meteo_base: str = "https://api.open-meteo.com/v1/forecast"
@@ -143,11 +164,19 @@ class Settings(BaseSettings):
 
     @property
     def has_lastfm(self) -> bool:
-        return bool(self.lastfm_api_key) and self.lastfm_enabled
+        return (
+            bool(self.lastfm_api_key and not self.lastfm_api_key.startswith("dev-placeholder"))
+            and self.lastfm_enabled
+        )
 
     @property
     def has_spotify(self) -> bool:
-        return bool(self.spotify_client_id and self.spotify_client_secret)
+        return bool(
+            self.spotify_client_id
+            and not self.spotify_client_id.startswith("dev-placeholder")
+            and self.spotify_client_secret
+            and not self.spotify_client_secret.startswith("dev-placeholder")
+        )
 
     @property
     def has_firestore(self) -> bool:
@@ -169,11 +198,11 @@ class Settings(BaseSettings):
         out: list[str] = []
         if self.weather_offline:
             out.append("weather: fixture mode, the sky is canned")
-        if not self.has_lastfm:
-            out.append("last.fm: unpaired, running theme-only (no taste graph)")
-        if not self.has_spotify:
-            out.append("spotify: unconfigured, playlists land as M3U")
         if not self.has_firestore:
+            if not self.has_lastfm:
+                out.append("last.fm: unpaired, running theme-only (no taste graph)")
+            if not self.has_spotify:
+                out.append("spotify: unconfigured, playlists land as M3U")
             out.append("firestore: in-memory almanac, history dies with the process")
         return out
 

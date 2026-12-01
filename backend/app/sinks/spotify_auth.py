@@ -69,6 +69,8 @@ SPOTIFY_SCOPES: Final[tuple[str, ...]] = (
     "user-read-private",         # /me, for the user id and product tier
     "user-library-modify",       # PUT /me/library  (Feb-2026 generic shape)
     "user-library-read",         # GET /me/library/contains
+    "user-read-playback-state",  # GET /me/player & /devices (Spotify Connect)
+    "user-modify-playback-state",  # PUT/POST /me/player/{play,pause,next,previous,queue}
 )
 
 #: RFC 7636 §4.1: the verifier is 43–128 chars from the unreserved set
@@ -295,7 +297,8 @@ class SpotifyAuth:
     def configured(self) -> bool:
         """PKCE needs only a client id. A missing secret is not a problem here —
         it is the intended state for a public client."""
-        return bool(getattr(self._settings, "spotify_client_id", None))
+        cid = getattr(self._settings, "spotify_client_id", None)
+        return bool(cid and not str(cid).startswith("dev-placeholder"))
 
     @property
     def client_id(self) -> str:
@@ -333,6 +336,7 @@ class SpotifyAuth:
         challenge: str | None = None,
         pkce: PkcePair | None = None,
         show_dialog: bool = False,
+        redirect_uri: str | None = None,
     ) -> str:
         """The URL to send the user to.
 
@@ -347,10 +351,11 @@ class SpotifyAuth:
         if not state:
             raise PairingError("build_authorize_url requires a state value (CSRF guard).")
 
+        target_redirect = (redirect_uri or "").strip() or self.redirect_uri
         params: dict[str, str] = {
             "client_id": self.client_id,
             "response_type": "code",
-            "redirect_uri": self.redirect_uri,
+            "redirect_uri": target_redirect,
             "state": state,
             "scope": " ".join(scopes),
             "code_challenge_method": "S256",
@@ -364,7 +369,13 @@ class SpotifyAuth:
 
     # -- step 2: exchange ---------------------------------------------------- #
 
-    async def exchange_code(self, code: str, verifier: str) -> SpotifyTokens:
+    async def exchange_code(
+        self,
+        code: str,
+        verifier: str,
+        *,
+        redirect_uri: str | None = None,
+    ) -> SpotifyTokens:
         """Swap ``code`` + ``verifier`` for tokens.
 
         ``redirect_uri`` is sent for validation only — Spotify compares it to the
@@ -375,13 +386,19 @@ class SpotifyAuth:
         if not verifier:
             raise PairingError("Missing PKCE verifier; the pairing state has expired.")
 
+        target_redirect = (redirect_uri or "").strip() or self.redirect_uri
         form = {
             "grant_type": "authorization_code",
             "code": code,
-            "redirect_uri": self.redirect_uri,
+            "redirect_uri": target_redirect,
             "client_id": self.client_id,
             "code_verifier": verifier,
         }
+        sec = getattr(self._settings, "spotify_client_secret", None)
+        if sec is not None:
+            raw_sec = sec.get_secret_value() if hasattr(sec, "get_secret_value") else str(sec)
+            if raw_sec and not raw_sec.startswith("dev-placeholder"):
+                form["client_secret"] = raw_sec
         payload = await self._token_request(form, what="authorization code exchange")
         return SpotifyTokens.from_response(payload)
 
@@ -402,6 +419,11 @@ class SpotifyAuth:
             "refresh_token": refresh_token,
             "client_id": self.client_id,
         }
+        sec = getattr(self._settings, "spotify_client_secret", None)
+        if sec is not None:
+            raw_sec = sec.get_secret_value() if hasattr(sec, "get_secret_value") else str(sec)
+            if raw_sec and not raw_sec.startswith("dev-placeholder"):
+                form["client_secret"] = raw_sec
         payload = await self._token_request(form, what="token refresh")
         return SpotifyTokens.from_response(payload, fallback_refresh=refresh_token)
 

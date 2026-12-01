@@ -441,6 +441,16 @@ class TestSuggestTheme:
         fog = sky(cloud_depth=0.95, gust_variance=0.02, temp_norm_deviation=-0.30, sun_elevation=0.10)
         assert suggest_theme(fog)[0].id == "nordic_fog"
 
+    def test_windy_daytime_cloudy_sky_does_not_pick_nordic_fog(self) -> None:
+        windy_cloudy = sky(
+            cloud_depth=0.88,
+            gust_variance=0.44,
+            sun_elevation=0.35,
+            pressure_norm_deviation=0.50,
+            temp_norm_deviation=-0.10,
+        )
+        assert suggest_theme(windy_cloudy)[0].id != "nordic_fog"
+
     def test_golden_and_blue_hour_are_separated_by_the_sun(self) -> None:
         """Both live in the same window; only the sign of the elevation splits them."""
         golden = sky(golden_hour_proximity=0.95, sun_elevation=0.06, temp_norm_deviation=0.30)

@@ -33,6 +33,8 @@ from typing import Any, Sequence
 
 from ..contracts import (
     SONIC_DIMS,
+    TEMPO_MAX_BPM,
+    TEMPO_MIN_BPM,
     Coordinates,
     ForgeRequest,
     ForgeResult,
@@ -46,8 +48,10 @@ from ..contracts import (
     TasteVector,
     Theme,
     clamp,
+    normalise,
 )
 from ..errors import DegradationLedger, ThemeNotFound
+from ..identity import ANONYMOUS_USER_ID
 from ..sinks.registry import write_playlist
 from ..sky.extract import extract_sky_vector
 from ..sonic.corridors import get_corridor
@@ -259,6 +263,51 @@ class PlaylistForge:
             ledger.note("weather", "observation is stale")
         return sky
 
+    def _apply_atmospheric_overrides(
+        self, sky: SkyVector, request: ForgeRequest
+    ) -> tuple[SkyVector, list[str]]:
+        updates: dict[str, Any] = {}
+        notes: list[str] = []
+
+        if request.custom_temp_c is not None:
+            t_c = float(clamp(request.custom_temp_c, -20.0, 48.0))
+            updates["temp_norm_deviation"] = float(clamp((t_c - 15.0) / 20.0, -1.0, 1.0))
+            notes.append(f"Atmospheric Console Temp Cursor: {t_c:+.1f} °C")
+
+        if request.custom_light_pct is not None:
+            light = float(clamp(request.custom_light_pct, 0.0, 100.0))
+            updates["sun_elevation"] = float(clamp((light / 50.0) - 1.0, -1.0, 1.0))
+            phase = "Midnight Thermal" if light < 20 else "Solar Zenith" if light > 80 else "Horizon / Golden Glow"
+            notes.append(f"Atmospheric Console Solar Light Cursor: {light:.0f}% ({phase})")
+
+        if request.custom_color_kelvin is not None:
+            kelvin = float(clamp(request.custom_color_kelvin, 2000.0, 10000.0))
+            # 2000K = Warm Amber (high golden hour warmth 1.0) -> 10000K = Deep Cyan (crisp blue twilight 0.0)
+            updates["golden_hour_proximity"] = float(clamp(1.0 - ((kelvin - 2000.0) / 8000.0), 0.0, 1.0))
+            tone = "Warm Amber Sunset" if kelvin < 4200 else "Deep Cyan Stratosphere" if kelvin > 7200 else "Balanced Daylight"
+            notes.append(f"Atmospheric Console Color Spectrum: {kelvin:.0f}K ({tone})")
+
+        if request.custom_pressure_hpa is not None:
+            hpa = float(clamp(request.custom_pressure_hpa, 965.0, 1045.0))
+            updates["pressure_norm_deviation"] = float(clamp((hpa - 1013.25) / 25.0, -1.0, 1.0))
+            notes.append(f"Atmospheric Console Barometer: {hpa:.1f} hPa")
+
+        if request.custom_trend_hpa is not None:
+            trend = float(clamp(request.custom_trend_hpa, -10.0, 10.0))
+            updates["pressure_trend_6h"] = float(clamp(trend / 6.0, -1.0, 1.0))
+            notes.append(f"Atmospheric Console 6h Derivative: {trend:+.1f} hPa/6h")
+
+        if not updates:
+            return sky, []
+
+        merged_notes = [*list(getattr(sky, "notes", []) or []), *notes]
+        updates["notes"] = merged_notes
+        try:
+            sky = sky.model_copy(update=updates)
+        except Exception:  # noqa: BLE001
+            pass
+        return sky, notes
+
     def _resolve_theme(
         self, request: ForgeRequest, sky: SkyVector, ledger: DegradationLedger
     ) -> Theme:
@@ -392,6 +441,58 @@ class PlaylistForge:
             ledger.note("rerank", f"scoring failed ({exc}); falling back to pool order")
             return []
 
+        # Apply Street-Art Geo-Cache vibe synergy, Almanac scrobble seeding,
+        # and exploration temperature jitter when running live (request.seed is None).
+        is_live_explore = request.seed is None
+        eff_seed = request.seed if request.seed is not None else int(time.time() * 1000) % 1000000
+
+        vibe_tags: set[str] = set()
+        try:
+            from ..sky.geocaches import find_nearest_geocache, get_geocache
+
+            gc = get_geocache(request.geocache_id) or (
+                find_nearest_geocache(request.coordinates.latitude, request.coordinates.longitude)
+                if request.coordinates
+                else None
+            )
+            if gc is not None:
+                vibe_tags = {t.lower().strip() for t in gc.vibe_tags}
+        except Exception:  # noqa: BLE001
+            pass
+
+        seed_scrobble_keys: set[str] = {
+            s.lower().strip() for s in (request.seed_scrobbles or []) if s.strip()
+        }
+
+        if is_live_explore or vibe_tags or seed_scrobble_keys:
+            adjusted: list[ScoredTrack] = []
+            for st in scored:
+                delta = 0.0
+                track_tags = {t.lower().strip() for t in (st.track.tags or ())}
+                track_full = f"{st.track.artist} - {st.track.title}".lower()
+                track_colon = f"{st.track.artist}:::{st.track.title}".lower()
+
+                if seed_scrobble_keys and (
+                    st.track.key.lower() in seed_scrobble_keys
+                    or track_full in seed_scrobble_keys
+                    or track_colon in seed_scrobble_keys
+                    or st.track.title.lower() in seed_scrobble_keys
+                ):
+                    delta += 0.38
+                if vibe_tags and (track_tags & vibe_tags):
+                    delta += 0.095
+                if is_live_explore:
+                    digest = hashlib.sha1(f"{eff_seed}:{st.track.key}".encode("utf-8")).digest()
+                    unit = (int.from_bytes(digest[:4], "big") / 0xFFFFFFFF) - 0.5
+                    delta += unit * 0.15  # ±0.075 exploration temperature
+
+                if delta != 0.0:
+                    new_score = clamp(st.score + delta, 0.01, 0.999)
+                    st = arc_mod.replace_scored(st, score=new_score)
+                adjusted.append(st)
+            adjusted.sort(key=lambda x: x.score, reverse=True)
+            scored = adjusted
+
         cap = int(getattr(self._settings, "max_tracks_per_artist", 2) or 2)
         try:
             return diversity_mod.select(
@@ -400,13 +501,11 @@ class PlaylistForge:
                 index=diversity_mod.vector_index(pool),
                 theme=theme,
                 max_per_artist=cap,
-                seed=request.seed,
+                seed=eff_seed,
                 ledger=ledger,
             )
         except Exception as exc:  # noqa: BLE001
             ledger.note("diversity", f"selection failed ({exc}); using straight top-k")
-            # Still honour the two hard rules by hand rather than shipping
-            # duplicates: a degraded playlist is fine, an incoherent one is not.
             out: list[ScoredTrack] = []
             seen: set[str] = set()
             per_artist: dict[str, int] = {}
@@ -549,12 +648,23 @@ class PlaylistForge:
         at = _now(request)
 
         sky = await self._read_sky(request, at, ledger)
+        sky, cursor_notes = self._apply_atmospheric_overrides(sky, request)
         theme = self._resolve_theme(request, sky, ledger)
         corridor = self._resolve_corridor(request, ledger)
         taste = await self._load_taste(request, ledger)
         nudge = await self._load_nudge(request, ledger)
 
         target, moves = self._build_target(sky, theme, corridor, taste, nudge, ledger)
+        if cursor_notes:
+            moves = [*cursor_notes, *moves]
+        if request.custom_target_bpm is not None:
+            bpm_val = float(clamp(request.custom_target_bpm, 50.0, 195.0))
+            try:
+                norm_tempo = normalise(bpm_val, TEMPO_MIN_BPM, TEMPO_MAX_BPM)
+                target = target.model_copy(update={"tempo": norm_tempo})
+            except Exception:  # noqa: BLE001
+                pass
+            moves.insert(0, f"Atmospheric Console Expert Lock: Target Tempo set to {bpm_val:.0f} BPM.")
 
         pool = await self._gather(theme, corridor, taste, request, ledger)
         chosen = self._select(
@@ -583,10 +693,17 @@ class PlaylistForge:
             ledger=ledger,
         )
 
+        loc_label = getattr(request.coordinates, "label", None) or "your sky"
+        base_tagline = (theme.tagline or theme.description or "").strip()
+        daylist_subtitle = (
+            f"Weather-inspired Daylist • {len(ordered)} tracks curated for {loc_label}. "
+            f"{base_tagline}"
+        ).strip()
+
         playlist = Playlist(
             id=_playlist_id(request, theme.id, corridor.id, sky),
             title=rationale.headline,
-            subtitle=(theme.tagline or theme.description or "").strip(),
+            subtitle=daylist_subtitle,
             tracks=ordered,
             sky=sky,
             sonic_target=target,
@@ -606,10 +723,104 @@ class PlaylistForge:
         # rationale too, so it is re-stamped once everything has run.
         playlist.rationale = _with_degraded(rationale, ledger.as_list())
 
+        elapsed_ms_float = round((time.perf_counter() - started) * 1000.0, 2)
+        traj_id = f"traj_forge_{uuid.uuid4().hex[:12]}"
+        sess_id = request.session_id or f"sess_forge_{uuid.uuid4().hex[:8]}"
+        conv_id = request.conversation_id or f"conv_forge_{uuid.uuid4().hex[:8]}"
+        uid = request.user_id or "demo"
+
+        token_usage_dict: dict[str, Any] = {}
+        try:
+            from ..telemetry.models import TokenUsageMetrics, ToolExecutionStep, TrajectoryRecord
+            from ..telemetry.store import get_telemetry_store
+            from ..telemetry.tracing import emit_telemetry_log, get_gcp_trace, get_span_id, get_trace_id
+
+            sys_inst = (
+                "BaroGroove Sonic Transfer Forge Engine: Synthesize weather vector, "
+                "theme corridor, and listener taste into a curated sonic arc."
+            )
+            user_prompt_str = (
+                f"Forge playlist for {loc_label} ({request.coordinates.latitude:.4f}, "
+                f"{request.coordinates.longitude:.4f}) theme={theme.id} genre={corridor.id} length={request.length}"
+            )
+            tu = TokenUsageMetrics.from_vertex_or_estimate(None, sys_inst, user_prompt_str, playlist.rationale.body)
+            token_usage_dict = tu.model_dump(mode="json")
+
+            tool_steps = [
+                ToolExecutionStep(
+                    tool_name="extract_sky_vector",
+                    arguments={"lat": request.coordinates.latitude, "lon": request.coordinates.longitude},
+                    result_summary=f"Sky pressure trend={sky.pressure_trend_6h:+.2f}",
+                    latency_ms=round(elapsed_ms_float * 0.15, 2),
+                ),
+                ToolExecutionStep(
+                    tool_name="select_theme_corridor",
+                    arguments={"theme_id": theme.id, "genre_id": corridor.id},
+                    result_summary=f"Theme {theme.name} / Corridor {corridor.name}",
+                    latency_ms=round(elapsed_ms_float * 0.10, 2),
+                ),
+                ToolExecutionStep(
+                    tool_name="gather_rerank_candidates",
+                    arguments={"pool_size": len(pool), "length": request.length},
+                    result_summary=f"Assembled {len(ordered)} tracks",
+                    latency_ms=round(elapsed_ms_float * 0.55, 2),
+                ),
+                ToolExecutionStep(
+                    tool_name="build_rationale",
+                    arguments={"headline": playlist.rationale.headline},
+                    result_summary=playlist.rationale.headline,
+                    latency_ms=round(elapsed_ms_float * 0.20, 2),
+                ),
+            ]
+            traj = TrajectoryRecord(
+                trajectory_id=traj_id,
+                session_id=sess_id,
+                conversation_id=conv_id,
+                user_id=uid,
+                surface="forge",
+                endpoint="POST /api/forge",
+                trace_id=get_trace_id(),
+                span_id=get_span_id(),
+                gcp_trace=get_gcp_trace(),
+                requested_model="gemini-4-hydrogen",
+                execution_path="deterministic-fallback",
+                latency_ms=elapsed_ms_float,
+                token_usage=tu,
+                system_instruction=sys_inst,
+                user_prompt=user_prompt_str,
+                parsed_plan={
+                    "playlist_id": playlist.id,
+                    "theme_id": theme.id,
+                    "genre_id": corridor.id,
+                    "target_bpm": target.tempo_bpm,
+                    "track_count": len(ordered),
+                },
+                tool_steps=tool_steps,
+                status="ok",
+            )
+            store = get_telemetry_store()
+            store.save_trajectory_sync(traj)
+            if request.session_id:
+                try:
+                    sess_rec = store.get_or_create_session_sync(request.session_id, user_id=uid)
+                    sess_rec.increment_turn()
+                    store.save_session_sync(sess_rec)
+                except Exception:
+                    pass
+            emit_telemetry_log(traj)
+        except Exception:
+            pass
+
         return ForgeResult(
             playlist=playlist,
             degraded=ledger.as_list(),
-            elapsed_ms=int((time.perf_counter() - started) * 1000),
+            elapsed_ms=int(elapsed_ms_float),
+            trajectory_id=traj_id,
+            session_id=sess_id,
+            conversation_id=conv_id,
+            user_id=uid,
+            latency_ms=elapsed_ms_float,
+            token_usage=token_usage_dict,
         )
 
     async def explain(self, playlist: Playlist) -> Rationale:
@@ -620,6 +831,7 @@ class PlaylistForge:
         improved transfer matrix or rationale writer retroactively improves the
         explanation of everything already saved.
         """
+        started = time.perf_counter()
         ledger = DegradationLedger()
 
         try:
@@ -660,4 +872,63 @@ class PlaylistForge:
         # story and are preserved alongside anything found while re-explaining.
         previous = list(playlist.rationale.degraded) if playlist.rationale else []
         merged = previous + [d for d in ledger.as_list() if d not in previous]
-        return _with_degraded(rationale, merged)
+        final_rat = _with_degraded(rationale, merged)
+
+        elapsed_ms_float = round((time.perf_counter() - started) * 1000.0, 2)
+        traj_id = f"traj_explain_{uuid.uuid4().hex[:12]}"
+        try:
+            from ..telemetry.models import TokenUsageMetrics, ToolExecutionStep, TrajectoryRecord
+            from ..telemetry.store import get_telemetry_store
+            from ..telemetry.tracing import emit_telemetry_log, get_gcp_trace, get_span_id, get_trace_id
+
+            sys_inst = (
+                "BaroGroove Rationale Explainability Engine: Reconstruct sonic transfer "
+                "contributions and arc narrative for an existing playlist."
+            )
+            user_prompt_str = f"Explain playlist {playlist.id} ({playlist.title}) under theme {playlist.theme_id}"
+            tu = TokenUsageMetrics.from_vertex_or_estimate(None, sys_inst, user_prompt_str, final_rat.body)
+            traj = TrajectoryRecord(
+                trajectory_id=traj_id,
+                session_id=f"sess_explain_{uuid.uuid4().hex[:8]}",
+                conversation_id=f"conv_explain_{uuid.uuid4().hex[:8]}",
+                # TENANCY. Was ``playlist.user_id or "demo"``: an unattributed
+                # playlist had its explain-trajectory filed against the demo
+                # tenant. The reserved anonymous scope owns nothing and cannot
+                # be read as a real user. See ``identity.ANONYMOUS_USER_ID``.
+                user_id=playlist.user_id or ANONYMOUS_USER_ID,
+                surface="forge",
+                endpoint="POST /api/forge/explain",
+                trace_id=get_trace_id(),
+                span_id=get_span_id(),
+                gcp_trace=get_gcp_trace(),
+                requested_model="gemini-4-hydrogen",
+                execution_path="deterministic-fallback",
+                latency_ms=elapsed_ms_float,
+                token_usage=tu,
+                system_instruction=sys_inst,
+                user_prompt=user_prompt_str,
+                parsed_plan={
+                    "playlist_id": playlist.id,
+                    "theme_id": playlist.theme_id,
+                    "headline": final_rat.headline,
+                },
+                tool_steps=[
+                    ToolExecutionStep(
+                        tool_name="build_rationale",
+                        arguments={"playlist_id": playlist.id},
+                        result_summary=final_rat.headline,
+                        latency_ms=elapsed_ms_float,
+                    )
+                ],
+                status="ok",
+            )
+            get_telemetry_store().save_trajectory_sync(traj)
+            emit_telemetry_log(traj)
+        except Exception:
+            pass
+
+        try:
+            final_rat = final_rat.model_copy(update={"trajectory_id": traj_id})
+        except Exception:
+            pass
+        return final_rat

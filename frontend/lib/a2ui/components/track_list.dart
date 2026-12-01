@@ -18,8 +18,10 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app_theme.dart';
+import '../../providers.dart';
 import '../catalog.dart';
 import '../messages.dart';
 
@@ -138,7 +140,7 @@ class TrackListComponent extends StatelessWidget {
   }
 }
 
-class _TrackRow extends StatefulWidget {
+class _TrackRow extends ConsumerStatefulWidget {
   const _TrackRow({
     required this.node,
     required this.track,
@@ -154,10 +156,10 @@ class _TrackRow extends StatefulWidget {
   final bool isLast;
 
   @override
-  State<_TrackRow> createState() => _TrackRowState();
+  ConsumerState<_TrackRow> createState() => _TrackRowState();
 }
 
-class _TrackRowState extends State<_TrackRow> {
+class _TrackRowState extends ConsumerState<_TrackRow> {
   bool _expanded = false;
 
   @override
@@ -177,15 +179,22 @@ class _TrackRowState extends State<_TrackRow> {
     final String? why = asStringOrNull(scored['why']);
     final TrackRole role = TrackRole.from(asStringOrNull(scored['role']));
     final double? score = asDoubleOrNull(scored['score']);
-    final String? trackKey = asStringOrNull(scored['track_key']) ??
-        asStringOrNull(inner['spotify_uri']) ??
-        asStringOrNull(inner['lastfm_url']);
+    final String? spotifyUri = asStringOrNull(inner['spotify_uri']);
+    final String? lastfmUrl = asStringOrNull(inner['lastfm_url']);
+    final String? trackKey =
+        asStringOrNull(scored['track_key']) ?? spotifyUri ?? lastfmUrl;
+
+    final ActivePlayerTrack? active = ref.watch(activePlayerTrackProvider);
+    final bool isPlayingThis =
+        active != null && active.title == title && active.artist == artist;
 
     final Color tone = role.tone(colors);
     final bool isPeak = role == TrackRole.peak;
 
     return Container(
-      color: isPeak ? BgPalette.gold50.withValues(alpha: 0.55) : null,
+      color: isPlayingThis
+          ? colors.primaryContainer.withValues(alpha: 0.35)
+          : (isPeak ? BgPalette.gold50.withValues(alpha: 0.55) : null),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -208,7 +217,28 @@ class _TrackRowState extends State<_TrackRow> {
                     isFirst: widget.isFirst,
                     isLast: widget.isLast,
                   ),
-                  const SizedBox(width: BgSpace.md),
+                  const SizedBox(width: BgSpace.sm),
+                  IconButton(
+                    icon: Icon(
+                      isPlayingThis
+                          ? Icons.equalizer_rounded
+                          : Icons.play_circle_fill_rounded,
+                      color: isPlayingThis ? colors.primary : colors.onSurfaceVariant,
+                      size: 26,
+                    ),
+                    tooltip: 'Play in Barogroove Deck',
+                    onPressed: () {
+                      ref.read(activePlayerTrackProvider.notifier).state =
+                          ActivePlayerTrack(
+                        title: title,
+                        artist: artist,
+                        album: album,
+                        spotifyUri: spotifyUri,
+                        lastfmUrl: lastfmUrl,
+                      );
+                    },
+                  ),
+                  const SizedBox(width: BgSpace.xs),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -217,8 +247,10 @@ class _TrackRowState extends State<_TrackRow> {
                         Text(
                           title,
                           style: text.titleMedium?.copyWith(
-                            fontWeight:
-                                isPeak ? FontWeight.w700 : FontWeight.w600,
+                            fontWeight: isPeak || isPlayingThis
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            color: isPlayingThis ? colors.primary : null,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,

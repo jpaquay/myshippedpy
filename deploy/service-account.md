@@ -34,7 +34,8 @@ gcloud iam service-accounts create "${SA_NAME}" \
 | Role | Why it is required | What breaks without it |
 |---|---|---|
 | `roles/datastore.user` | Read and write Firestore documents. This is the app's entire persistence layer: profiles, forges, feedback, the almanac delta, and the token vault. | Every Firestore call returns `PERMISSION_DENIED`. The app still serves playlists — the almanac degrades to empty by design — but nothing is ever remembered. |
-| `roles/secretmanager.secretAccessor` | Read secret **values** at instance start. Cloud Run resolves the `secretKeyRef` env vars using this identity before the container starts. | The instance does not start at all. Cloud Run treats a failed env-var secret resolution as a fatal startup error, so the revision never becomes ready. |
+| `roles/secretmanager.secretAccessor` | Read secret **values** at instance start and runtime. Cloud Run resolves `secretKeyRef` env vars using this identity before the container starts. | The instance does not start at all. Cloud Run treats a failed env-var secret resolution as a fatal startup error, so the revision never becomes ready. |
+| `roles/secretmanager.secretVersionManager` | Write new secret versions (`add_secret_version`) when an administrator/user configures live Spotify or Last.fm API credentials directly through the in-app pairing setup UI. Does not allow deleting secrets (`secretmanager.admin` is withheld). | Submitting live OAuth credentials in the pairing setup UI fails with `PERMISSION_DENIED`. |
 | `roles/firebaseauth.viewer` | Let the Admin SDK verify Firebase ID tokens and look up user records. Signature verification itself is offline against Google's public certs, but the SDK also reads project configuration, and `check_revoked=True` (should you ever enable it) needs the Auth backend. | Token verification falls back to the pure-JWT path in `firebase/auth.py`, which still works. This role buys you revocation checks and clearer errors, not basic function. Grant it anyway; the alternative is a fallback path nobody tests. |
 | `roles/logging.logWriter` | Write structured logs to Cloud Logging. | Logs vanish. You will find out during your first incident, which is the worst possible time. |
 | `roles/monitoring.metricWriter` | Write custom metrics — forge latency, upstream failure rates, degradation-ledger counts. | No dashboards, no alerts. |
@@ -44,6 +45,7 @@ gcloud iam service-accounts create "${SA_NAME}" \
 for role in \
   roles/datastore.user \
   roles/secretmanager.secretAccessor \
+  roles/secretmanager.secretVersionManager \
   roles/firebaseauth.viewer \
   roles/logging.logWriter \
   roles/monitoring.metricWriter \

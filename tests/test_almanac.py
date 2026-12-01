@@ -993,3 +993,170 @@ def test_learning_tunables_are_sane():
     assert learning.DEFAULT_LAMBDA > 0.0
     assert 0.0 < learning.MAX_COEFFICIENT <= 0.1
     assert learning.COLUMN_L1_BUDGET <= 9 * learning.MAX_COEFFICIENT
+
+
+def test_scrobbles_search_full_15_year_catalog():
+    from backend.app.almanac.scrobbles import search_scrobbles
+
+    # search_scrobbles requires an explicit uid (tenancy audit finding 9); the
+    # seed corpus owner is named rather than silently defaulted.
+    from backend.app.almanac.scrobbles import SEED_CORPUS_USER_ID
+
+    res = search_scrobbles(
+        SEED_CORPUS_USER_ID, query="", weather_theme="warm_front_haze", limit=10
+    )
+    assert res.analytics.total_scrobbles >= 160000
+    assert res.analytics.unique_tracks >= 44000
+    assert res.analytics.avg_bpm > 90.0
+    assert res.analytics.avg_energy > 0.4
+    assert any(w["theme_id"] == "warm_front_haze" for w in res.analytics.weather_affinity)
+    assert len(res.scrobbles) == 10
+    for item in res.scrobbles:
+        assert item.weather_theme == "warm_front_haze"
+        assert item.play_count > 0
+
+
+def test_almanac_scrobbles_and_analytics_routes(client):
+    resp = client.get("/api/almanac/scrobbles?weather_theme=warm_front_haze&limit=5")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["analytics"]["total_scrobbles"] >= 160000
+    assert len(data["scrobbles"]) == 5
+
+    # Test BigQuery OLAP analytics route (uses local fallback if offline or BQ REST when online)
+    resp_bq = client.get("/api/almanac/scrobbles/analytics?year_start=2020&weather_theme=warm_front_haze")
+    assert resp_bq.status_code == 200
+    bq_data = resp_bq.json()
+    assert "matching_scrobbles" in bq_data
+    assert "top_artists" in bq_data
+    assert "weather_breakdown" in bq_data
+    assert "cache_status" in bq_data
+    assert "estimated_cost_usd" in bq_data
+
+
+def test_playlist_cohort_cross_check_presets_and_custom_inputs(client):
+    # 1. Test preset:chanson
+    r1 = client.post(
+        "/api/almanac/playlist-cohort-check",
+        json={"input_text": "preset:chanson"},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["total_tracks"] == 14
+    assert d1["exact_matches_count"] >= 8
+    assert d1["total_historical_plays"] > 500
+    assert len(d1["cohort_pie_slices"]) == 3
+    assert len(d1["weather_pie_slices"]) >= 1
+    assert "2013" in d1["yearly_cohort_graph"]
+    assert "12" in d1["hourly_cohort_graph"]
+
+    # 2. Test custom tracklist / song cross-check
+    r2 = client.post(
+        "/api/almanac/playlist-cohort-check",
+        json={
+            "input_text": "Stromae - Formidable\nGeorges Brassens - La mauvaise réputation\nBrand New Artist XYZ - Unheard Song 2099",
+            "playlist_title": "Test Custom Cohort Mix",
+        },
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["playlist_title"] == "Test Custom Cohort Mix"
+    assert d2["total_tracks"] == 3
+    assert d2["exact_matches_count"] == 2
+    assert d2["new_discovery_count"] == 1
+    assert d2["track_matches"][0]["status"] == "IN_COHORT_EXACT"
+    assert d2["track_matches"][0]["scrobble_count"] >= 100
+
+
+def test_bigquery_cache_stats_and_cost_telemetry(client):
+    r_stats = client.get("/api/almanac/scrobbles/cache/stats")
+    assert r_stats.status_code == 200
+    st = r_stats.json()
+    assert "memory_hits" in st
+    assert "disk_hits" in st
+    assert "estimated_cost_saved_usd" in st
+
+    r_clear = client.post("/api/almanac/scrobbles/cache/clear")
+    assert r_clear.status_code == 200
+    assert r_clear.json()["cleared_memory"] is True
+
+
+def test_data_qna_status_and_ask_endpoints(client):
+    # 1. Check status endpoint
+    r_status = client.get("/api/almanac/qna/status")
+    assert r_status.status_code == 200
+    st = r_status.json()
+    assert st["agent_active"] is True
+    assert len(st["starter_prompts"]) >= 4
+    assert "cache_stats" in st
+
+    # 2. Ask a starter prompt question (hits pre-warmed Two-Tier Cache / BQ QnA)
+    prompt = st["starter_prompts"][0]["prompt"]
+    r_ask = client.post(
+        "/api/almanac/qna/ask",
+        json={
+            "question": prompt,
+            "preferred_chart_type": "horizontal_bar",
+        },
+    )
+    assert r_ask.status_code == 200
+    data = r_ask.json()
+    assert data["question"] == prompt
+    assert len(data["answer_markdown"]) > 10
+    assert "SELECT" in data["sql_query"].upper()
+    assert len(data["rows"]) > 0
+    assert data["chart_spec"]["chart_type"] == "horizontal_bar"
+    assert len(data["chart_spec"]["series"]) > 0
+    assert data["estimated_cost_usd"] == 0.0
+
+    # 3. Verify second ask hits MEMORY_HIT in <5ms
+    r_ask2 = client.post(
+        "/api/almanac/qna/ask",
+        json={
+            "question": prompt,
+            "preferred_chart_type": "donut",
+        },
+    )
+    assert r_ask2.status_code == 200
+    data2 = r_ask2.json()
+    assert data2["cache_status"] in ("MEMORY_HIT", "DISK_HIT")
+    assert data2["chart_spec"]["chart_type"] == "donut"
+
+
+def test_data_qna_graph_on_demand_endpoint(client):
+    sample_rows = [
+        {"artist": "Georges Brassens", "scrobble_count": 3802},
+        {"artist": "Serge Gainsbourg", "scrobble_count": 3427},
+        {"artist": "Chinese Man", "scrobble_count": 2890},
+    ]
+    for chart_type in ("bar", "horizontal_bar", "donut", "line"):
+        resp = client.post(
+            "/api/almanac/qna/graph-on-demand",
+            json={
+                "title": f"Test {chart_type} graph",
+                "subtitle": "On-demand re-synthesis",
+                "chart_type": chart_type,
+                "rows": sample_rows,
+            },
+        )
+        assert resp.status_code == 200
+        spec = resp.json()
+        assert spec["chart_type"] == chart_type
+        assert len(spec["series"]) == 3
+        assert spec["series"][0]["label"] == "Georges Brassens"
+        assert spec["series"][0]["value"] == 3802.0
+
+
+def test_data_qna_stream_sse_endpoint(client):
+    with client.stream(
+        "POST",
+        "/api/almanac/qna/stream",
+        json={"question": "Show me the distribution of scrobbles across different weather themes"},
+    ) as response:
+        assert response.status_code == 200
+        body = "".join(response.iter_text())
+        assert "FINAL_RESPONSE" in body
+        assert "CHART" in body
+        assert "[DONE]" in body
+
+

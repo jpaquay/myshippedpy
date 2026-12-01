@@ -79,6 +79,7 @@
         "TrackList",
         "RationaleCard",
         "AlmanacTimeline",
+        "TelemetryInspector",
         "Notice",
         "Stack",
         "ThemeChip",
@@ -356,6 +357,23 @@
         "selectedThemeId": {
           "$ref": "common_types.json#/$defs/DynamicString",
           "description": "Currently selected theme id."
+        },
+        "items": {
+          "$ref": "common_types.json#/$defs/DynamicArray",
+          "description": "The theme array itself, for renderers that draw the whole list rather than expanding the `chips` template. Each item carries id, name, tagline, icon, palette{} and selected."
+        },
+        "selected": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Selected theme id, beside `items`."
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Axis label, beside `items`."
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Select the tapped theme. Dispatches `barogroove.selectTheme`.",
+          "x-a2ui-function": "barogroove.selectTheme"
         }
       },
       "required": [
@@ -375,7 +393,10 @@
               "label",
               "axisNote",
               "helpText",
-              "selectedThemeId"
+              "selectedThemeId",
+              "items",
+              "selected",
+              "title"
             ],
             "functions": [
               "barogroove.selectTheme"
@@ -405,6 +426,10 @@
         "tagline": {
           "$ref": "common_types.json#/$defs/DynamicString",
           "description": "Six-word promise."
+        },
+        "icon": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Semantic icon token from palette.THEME_ICONS (e.g. 'water_drop'). The renderer maps token -> glyph through a static table; it must not guess a glyph from the theme id."
         },
         "swatchAccent": {
           "$ref": "common_types.json#/$defs/DynamicString",
@@ -445,6 +470,7 @@
               "themeId",
               "name",
               "tagline",
+              "icon",
               "swatchAccent",
               "swatchSoft",
               "swatchInk",
@@ -499,6 +525,23 @@
           "$ref": "common_types.json#/$defs/DynamicString",
           "description": "'tight' | 'balanced' | 'loose'."
         },
+        "items": {
+          "$ref": "common_types.json#/$defs/DynamicArray",
+          "description": "The corridor array itself, for renderers that draw the whole list rather than expanding the `options` template. Each item carries genreId, name, description, tags and selected."
+        },
+        "selected": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Selected corridor id, beside `items`."
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Axis label, beside `items`."
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Select the tapped corridor. Dispatches `barogroove.selectGenre`.",
+          "x-a2ui-function": "barogroove.selectGenre"
+        },
         "onWidthChange": {
           "$ref": "common_types.json#/$defs/Action",
           "description": "Change the corridor width. Dispatches `barogroove.setCorridorWidth`.",
@@ -530,7 +573,10 @@
               "selectedGenreId",
               "crossingLabel",
               "width",
-              "widthLabel"
+              "widthLabel",
+              "items",
+              "selected",
+              "title"
             ],
             "functions": [
               "barogroove.selectGenre",
@@ -641,6 +687,10 @@
         "showWhy": {
           "$ref": "common_types.json#/$defs/DynamicBoolean",
           "description": "Show the per-track rationale line (default true)."
+        },
+        "items": {
+          "$ref": "common_types.json#/$defs/DynamicArray",
+          "description": "The track array itself, for renderers that draw the whole list rather than expanding the `rows` template."
         }
       },
       "required": [
@@ -662,7 +712,8 @@
               "trackCount",
               "durationDisplay",
               "arcLegend",
-              "showWhy"
+              "showWhy",
+              "items"
             ],
             "functions": [
               "barogroove.trackFeedback",
@@ -915,6 +966,19 @@
         "entryCount": {
           "$ref": "common_types.json#/$defs/DynamicNumber",
           "description": "Number of entries."
+        },
+        "items": {
+          "$ref": "common_types.json#/$defs/DynamicArray",
+          "description": "The almanac entry array itself, for renderers that draw the whole timeline rather than expanding the `entries` template."
+        },
+        "retrospective": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Section subtitle, beside `items`."
+        },
+        "action": {
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Re-open the tapped forge. Dispatches `barogroove.openAlmanacEntry`.",
+          "x-a2ui-function": "barogroove.openAlmanacEntry"
         }
       },
       "required": [
@@ -935,7 +999,9 @@
               "subtitle",
               "groupBy",
               "emptyMessage",
-              "entryCount"
+              "entryCount",
+              "items",
+              "retrospective"
             ],
             "functions": [
               "barogroove.openAlmanacEntry"
@@ -1042,6 +1108,172 @@
           }
         }
       }
+    },
+    "TelemetryInspector": {
+      "type": "object",
+      "title": "TelemetryInspector",
+      "description": "Real-time AI Observability inspector showing trajectories, token usage, latency, and semantic memories.",
+      "properties": {
+        "component": {
+          "const": "TelemetryInspector",
+          "description": "Discriminator: always 'TelemetryInspector'."
+        },
+        "entries": {
+          "$ref": "common_types.json#/$defs/ChildList",
+          "description": "Template ChildList over telemetry trajectory entries."
+        },
+        "title": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Inspector title."
+        },
+        "subtitle": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Inspector subtitle."
+        },
+        "totalAiCalls": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Total AI calls recorded."
+        },
+        "totalTokens": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Total tokens consumed."
+        },
+        "activeSessions": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Active user sessions count."
+        },
+        "storedMemories": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Stored semantic memories count."
+        },
+        "avgLatencyMs": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Average turn latency in ms."
+        },
+        "items": {
+          "$ref": "common_types.json#/$defs/DynamicArray",
+          "description": "The trajectory array itself, for renderers that draw the whole list rather than expanding the `entries` template."
+        },
+        "onRefresh": {
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Refresh telemetry stream. Dispatches `barogroove.refreshTelemetry`.",
+          "x-a2ui-function": "barogroove.refreshTelemetry"
+        }
+      },
+      "required": [
+        "component",
+        "entries"
+      ],
+      "additionalProperties": false,
+      "allowedParents": [
+        "Surface",
+        "Stack"
+      ],
+      "metadata": {
+        "extensions": {
+          "barogroove": {
+            "purpose": "Real-time AI Observability inspector showing trajectories, token usage, latency, and semantic memories.",
+            "bindable": [
+              "title",
+              "subtitle",
+              "totalAiCalls",
+              "totalTokens",
+              "activeSessions",
+              "storedMemories",
+              "avgLatencyMs",
+              "items"
+            ],
+            "functions": [
+              "barogroove.refreshTelemetry",
+              "barogroove.openTelemetryTrace"
+            ],
+            "design": ""
+          }
+        }
+      }
+    },
+    "TelemetryEntry": {
+      "type": "object",
+      "title": "TelemetryEntry",
+      "description": "One AI trajectory row in the TelemetryInspector.",
+      "properties": {
+        "component": {
+          "const": "TelemetryEntry",
+          "description": "Discriminator: always 'TelemetryEntry'."
+        },
+        "trajectoryId": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Trajectory identifier."
+        },
+        "surface": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Originating surface (advisor, dataviz, forge, a2ui, mcp)."
+        },
+        "endpoint": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Endpoint or tool name."
+        },
+        "executionPath": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "Execution path (vertex-ai, semantic-fallback, deterministic-fallback)."
+        },
+        "latencyMs": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Turn latency in ms."
+        },
+        "totalTokens": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Total tokens used."
+        },
+        "traceId": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "W3C trace ID."
+        },
+        "createdAt": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "ISO-8601 timestamp."
+        },
+        "status": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "ok | error."
+        },
+        "onOpen": {
+          "$ref": "common_types.json#/$defs/Action",
+          "description": "Inspect full trace. Dispatches `barogroove.openTelemetryTrace`.",
+          "x-a2ui-function": "barogroove.openTelemetryTrace"
+        }
+      },
+      "required": [
+        "component",
+        "trajectoryId",
+        "onOpen"
+      ],
+      "additionalProperties": false,
+      "allowedParents": [
+        "TelemetryInspector"
+      ],
+      "metadata": {
+        "extensions": {
+          "barogroove": {
+            "purpose": "One AI trajectory row in the TelemetryInspector.",
+            "bindable": [
+              "trajectoryId",
+              "surface",
+              "endpoint",
+              "executionPath",
+              "latencyMs",
+              "totalTokens",
+              "traceId",
+              "createdAt",
+              "status"
+            ],
+            "functions": [
+              "barogroove.openTelemetryTrace"
+            ],
+            "design": ""
+          }
+        }
+      }
     }
   },
   "functions": {
@@ -1054,13 +1286,13 @@
             "type": "string",
             "enum": [
               "petrichor",
-              "first_frost",
-              "high_pressure_blue",
-              "gale_warning",
               "golden_hour",
-              "blanket_grey",
-              "heat_shimmer",
-              "long_dusk"
+              "nordic_fog",
+              "storm_front",
+              "heatwave_cruise",
+              "blue_hour",
+              "first_frost",
+              "sirocco"
             ]
           },
           "surfaceId": {
@@ -1297,6 +1529,49 @@
       "allowedCallers": "rendererOnly",
       "requiresUserActivation": true
     },
+    "barogroove.openTelemetryTrace": {
+      "description": "Open a detailed trace inspection view for a recorded AI trajectory.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "trajectoryId": {
+            "type": "string"
+          },
+          "surfaceId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "trajectoryId"
+        ]
+      },
+      "returns": {
+        "type": "object"
+      },
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": true
+    },
+    "barogroove.refreshTelemetry": {
+      "description": "Refresh the live AI Observability Telemetry Inspector surface.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "surface": {
+            "type": "string"
+          },
+          "surfaceId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "returns": {
+        "type": "object"
+      },
+      "allowedCallers": "rendererOrAgent",
+      "requiresUserActivation": false
+    },
     "barogroove.scrollToTrack": {
       "description": "Agent -> renderer: bring a track into view (used when the agent answers 'why is #7 there?' and wants the row highlighted).",
       "parameters": {
@@ -1496,7 +1771,8 @@
           "ThemeChip",
           "GenreOption",
           "TrackRow",
-          "AlmanacEntry"
+          "AlmanacEntry",
+          "TelemetryEntry"
         ],
         "chromeComponents": [
           "Stack",
@@ -1577,13 +1853,13 @@
         ],
         "themeIds": [
           "petrichor",
-          "first_frost",
-          "high_pressure_blue",
-          "gale_warning",
           "golden_hour",
-          "blanket_grey",
-          "heat_shimmer",
-          "long_dusk"
+          "nordic_fog",
+          "storm_front",
+          "heatwave_cruise",
+          "blue_hour",
+          "first_frost",
+          "sirocco"
         ],
         "themePalettes": {
           "petrichor": {
@@ -1604,6 +1880,156 @@
             "onAccent": "#FFFFFF",
             "gold": "#8A6A12",
             "goldSoft": "#F7EDD3",
+            "goldInk": "#5C4409",
+            "positive": "#15803D",
+            "warning": "#B45309",
+            "critical": "#B91C1C",
+            "criticalSoft": "#FEE2E2",
+            "criticalInk": "#7F1D1D",
+            "dataCold": "#1D4ED8",
+            "dataCool": "#0369A1",
+            "dataNeutral": "#64748B",
+            "dataWarm": "#A16207",
+            "dataHot": "#B45309"
+          },
+          "golden_hour": {
+            "canvas": "#FAF7F1",
+            "surface": "#FFFFFF",
+            "surfaceSunken": "#F3ECE0",
+            "surfaceRaised": "#FFFFFF",
+            "border": "#DDD0BA",
+            "borderStrong": "#94A3B8",
+            "ink": "#0F172A",
+            "inkMuted": "#475569",
+            "inkSubtle": "#64748B",
+            "inkInverse": "#FFFFFF",
+            "accent": "#9A5B08",
+            "accentStrong": "#6B3D04",
+            "accentSoft": "#FAEBD3",
+            "accentInk": "#6B3D04",
+            "onAccent": "#FFFFFF",
+            "gold": "#8A6A12",
+            "goldSoft": "#F7EDD3",
+            "goldInk": "#5C4409",
+            "positive": "#15803D",
+            "warning": "#B45309",
+            "critical": "#B91C1C",
+            "criticalSoft": "#FEE2E2",
+            "criticalInk": "#7F1D1D",
+            "dataCold": "#1D4ED8",
+            "dataCool": "#0369A1",
+            "dataNeutral": "#64748B",
+            "dataWarm": "#A16207",
+            "dataHot": "#B45309"
+          },
+          "nordic_fog": {
+            "canvas": "#F4F5F6",
+            "surface": "#FFFFFF",
+            "surfaceSunken": "#EAECEE",
+            "surfaceRaised": "#FFFFFF",
+            "border": "#CDD2D7",
+            "borderStrong": "#94A3B8",
+            "ink": "#0F172A",
+            "inkMuted": "#475569",
+            "inkSubtle": "#64748B",
+            "inkInverse": "#FFFFFF",
+            "accent": "#3F5566",
+            "accentStrong": "#2B3B47",
+            "accentSoft": "#E5EAEE",
+            "accentInk": "#2B3B47",
+            "onAccent": "#FFFFFF",
+            "gold": "#8A6A12",
+            "goldSoft": "#F5EEDC",
+            "goldInk": "#5C4409",
+            "positive": "#15803D",
+            "warning": "#B45309",
+            "critical": "#B91C1C",
+            "criticalSoft": "#FEE2E2",
+            "criticalInk": "#7F1D1D",
+            "dataCold": "#1D4ED8",
+            "dataCool": "#0369A1",
+            "dataNeutral": "#64748B",
+            "dataWarm": "#A16207",
+            "dataHot": "#B45309"
+          },
+          "storm_front": {
+            "canvas": "#F4F4F8",
+            "surface": "#FFFFFF",
+            "surfaceSunken": "#E9E9F2",
+            "surfaceRaised": "#FFFFFF",
+            "border": "#CACAD9",
+            "borderStrong": "#94A3B8",
+            "ink": "#0F172A",
+            "inkMuted": "#475569",
+            "inkSubtle": "#64748B",
+            "inkInverse": "#FFFFFF",
+            "accent": "#4338CA",
+            "accentStrong": "#312E81",
+            "accentSoft": "#E4E1FB",
+            "accentInk": "#312E81",
+            "onAccent": "#FFFFFF",
+            "gold": "#9A5B08",
+            "goldSoft": "#FBE9CF",
+            "goldInk": "#6B3D04",
+            "positive": "#15803D",
+            "warning": "#B45309",
+            "critical": "#B91C1C",
+            "criticalSoft": "#FEE2E2",
+            "criticalInk": "#7F1D1D",
+            "dataCold": "#1D4ED8",
+            "dataCool": "#0369A1",
+            "dataNeutral": "#64748B",
+            "dataWarm": "#A16207",
+            "dataHot": "#B45309"
+          },
+          "heatwave_cruise": {
+            "canvas": "#FBF6F3",
+            "surface": "#FFFFFF",
+            "surfaceSunken": "#F4E9E3",
+            "surfaceRaised": "#FFFFFF",
+            "border": "#E0CBC0",
+            "borderStrong": "#94A3B8",
+            "ink": "#0F172A",
+            "inkMuted": "#475569",
+            "inkSubtle": "#64748B",
+            "inkInverse": "#FFFFFF",
+            "accent": "#A03A1E",
+            "accentStrong": "#7A2A14",
+            "accentSoft": "#FBE5DC",
+            "accentInk": "#7A2A14",
+            "onAccent": "#FFFFFF",
+            "gold": "#8A6A12",
+            "goldSoft": "#F8EED6",
+            "goldInk": "#5C4409",
+            "positive": "#15803D",
+            "warning": "#B45309",
+            "critical": "#B91C1C",
+            "criticalSoft": "#FEE2E2",
+            "criticalInk": "#7F1D1D",
+            "dataCold": "#1D4ED8",
+            "dataCool": "#0369A1",
+            "dataNeutral": "#64748B",
+            "dataWarm": "#A16207",
+            "dataHot": "#B45309"
+          },
+          "blue_hour": {
+            "canvas": "#F7F5FA",
+            "surface": "#FFFFFF",
+            "surfaceSunken": "#EEEAF4",
+            "surfaceRaised": "#FFFFFF",
+            "border": "#D4CCE2",
+            "borderStrong": "#94A3B8",
+            "ink": "#0F172A",
+            "inkMuted": "#475569",
+            "inkSubtle": "#64748B",
+            "inkInverse": "#FFFFFF",
+            "accent": "#6D28A8",
+            "accentStrong": "#4C1D80",
+            "accentSoft": "#EFE3FA",
+            "accentInk": "#4C1D80",
+            "onAccent": "#FFFFFF",
+            "gold": "#8A6A12",
+            "goldSoft": "#F6EDD6",
             "goldInk": "#5C4409",
             "positive": "#15803D",
             "warning": "#B45309",
@@ -1646,174 +2072,24 @@
             "dataWarm": "#A16207",
             "dataHot": "#B45309"
           },
-          "high_pressure_blue": {
-            "canvas": "#F5F7FA",
+          "sirocco": {
+            "canvas": "#FAF7EF",
             "surface": "#FFFFFF",
-            "surfaceSunken": "#EDF1F6",
+            "surfaceSunken": "#F2ECDC",
             "surfaceRaised": "#FFFFFF",
-            "border": "#CBD5E1",
+            "border": "#DCD2B9",
             "borderStrong": "#94A3B8",
             "ink": "#0F172A",
             "inkMuted": "#475569",
             "inkSubtle": "#64748B",
             "inkInverse": "#FFFFFF",
-            "accent": "#0369A1",
-            "accentStrong": "#075985",
-            "accentSoft": "#E0F2FE",
-            "accentInk": "#0C4A6E",
-            "onAccent": "#FFFFFF",
-            "gold": "#A16207",
-            "goldSoft": "#FEF3C7",
-            "goldInk": "#713F12",
-            "positive": "#15803D",
-            "warning": "#B45309",
-            "critical": "#B91C1C",
-            "criticalSoft": "#FEE2E2",
-            "criticalInk": "#7F1D1D",
-            "dataCold": "#1D4ED8",
-            "dataCool": "#0369A1",
-            "dataNeutral": "#64748B",
-            "dataWarm": "#A16207",
-            "dataHot": "#B45309"
-          },
-          "gale_warning": {
-            "canvas": "#F4F4F8",
-            "surface": "#FFFFFF",
-            "surfaceSunken": "#E9E9F2",
-            "surfaceRaised": "#FFFFFF",
-            "border": "#CACAD9",
-            "borderStrong": "#94A3B8",
-            "ink": "#0F172A",
-            "inkMuted": "#475569",
-            "inkSubtle": "#64748B",
-            "inkInverse": "#FFFFFF",
-            "accent": "#4338CA",
-            "accentStrong": "#312E81",
-            "accentSoft": "#E4E1FB",
-            "accentInk": "#312E81",
-            "onAccent": "#FFFFFF",
-            "gold": "#9A5B08",
-            "goldSoft": "#FBE9CF",
-            "goldInk": "#6B3D04",
-            "positive": "#15803D",
-            "warning": "#B45309",
-            "critical": "#B91C1C",
-            "criticalSoft": "#FEE2E2",
-            "criticalInk": "#7F1D1D",
-            "dataCold": "#1D4ED8",
-            "dataCool": "#0369A1",
-            "dataNeutral": "#64748B",
-            "dataWarm": "#A16207",
-            "dataHot": "#B45309"
-          },
-          "golden_hour": {
-            "canvas": "#FAF7F1",
-            "surface": "#FFFFFF",
-            "surfaceSunken": "#F3ECE0",
-            "surfaceRaised": "#FFFFFF",
-            "border": "#DDD0BA",
-            "borderStrong": "#94A3B8",
-            "ink": "#0F172A",
-            "inkMuted": "#475569",
-            "inkSubtle": "#64748B",
-            "inkInverse": "#FFFFFF",
-            "accent": "#9A5B08",
-            "accentStrong": "#6B3D04",
-            "accentSoft": "#FAEBD3",
-            "accentInk": "#6B3D04",
+            "accent": "#7A5B14",
+            "accentStrong": "#573F0B",
+            "accentSoft": "#F6EBCC",
+            "accentInk": "#4E390A",
             "onAccent": "#FFFFFF",
             "gold": "#8A6A12",
             "goldSoft": "#F7EDD3",
-            "goldInk": "#5C4409",
-            "positive": "#15803D",
-            "warning": "#B45309",
-            "critical": "#B91C1C",
-            "criticalSoft": "#FEE2E2",
-            "criticalInk": "#7F1D1D",
-            "dataCold": "#1D4ED8",
-            "dataCool": "#0369A1",
-            "dataNeutral": "#64748B",
-            "dataWarm": "#A16207",
-            "dataHot": "#B45309"
-          },
-          "blanket_grey": {
-            "canvas": "#F4F5F6",
-            "surface": "#FFFFFF",
-            "surfaceSunken": "#EAECEE",
-            "surfaceRaised": "#FFFFFF",
-            "border": "#CDD2D7",
-            "borderStrong": "#94A3B8",
-            "ink": "#0F172A",
-            "inkMuted": "#475569",
-            "inkSubtle": "#64748B",
-            "inkInverse": "#FFFFFF",
-            "accent": "#3F5566",
-            "accentStrong": "#2B3B47",
-            "accentSoft": "#E5EAEE",
-            "accentInk": "#2B3B47",
-            "onAccent": "#FFFFFF",
-            "gold": "#8A6A12",
-            "goldSoft": "#F5EEDC",
-            "goldInk": "#5C4409",
-            "positive": "#15803D",
-            "warning": "#B45309",
-            "critical": "#B91C1C",
-            "criticalSoft": "#FEE2E2",
-            "criticalInk": "#7F1D1D",
-            "dataCold": "#1D4ED8",
-            "dataCool": "#0369A1",
-            "dataNeutral": "#64748B",
-            "dataWarm": "#A16207",
-            "dataHot": "#B45309"
-          },
-          "heat_shimmer": {
-            "canvas": "#FBF6F3",
-            "surface": "#FFFFFF",
-            "surfaceSunken": "#F4E9E3",
-            "surfaceRaised": "#FFFFFF",
-            "border": "#E0CBC0",
-            "borderStrong": "#94A3B8",
-            "ink": "#0F172A",
-            "inkMuted": "#475569",
-            "inkSubtle": "#64748B",
-            "inkInverse": "#FFFFFF",
-            "accent": "#A03A1E",
-            "accentStrong": "#7A2A14",
-            "accentSoft": "#FBE5DC",
-            "accentInk": "#7A2A14",
-            "onAccent": "#FFFFFF",
-            "gold": "#8A6A12",
-            "goldSoft": "#F8EED6",
-            "goldInk": "#5C4409",
-            "positive": "#15803D",
-            "warning": "#B45309",
-            "critical": "#B91C1C",
-            "criticalSoft": "#FEE2E2",
-            "criticalInk": "#7F1D1D",
-            "dataCold": "#1D4ED8",
-            "dataCool": "#0369A1",
-            "dataNeutral": "#64748B",
-            "dataWarm": "#A16207",
-            "dataHot": "#B45309"
-          },
-          "long_dusk": {
-            "canvas": "#F7F5FA",
-            "surface": "#FFFFFF",
-            "surfaceSunken": "#EEEAF4",
-            "surfaceRaised": "#FFFFFF",
-            "border": "#D4CCE2",
-            "borderStrong": "#94A3B8",
-            "ink": "#0F172A",
-            "inkMuted": "#475569",
-            "inkSubtle": "#64748B",
-            "inkInverse": "#FFFFFF",
-            "accent": "#6D28A8",
-            "accentStrong": "#4C1D80",
-            "accentSoft": "#EFE3FA",
-            "accentInk": "#4C1D80",
-            "onAccent": "#FFFFFF",
-            "gold": "#8A6A12",
-            "goldSoft": "#F6EDD6",
             "goldInk": "#5C4409",
             "positive": "#15803D",
             "warning": "#B45309",
@@ -1829,20 +2105,22 @@
         },
         "themeIntent": {
           "petrichor": "Pressure is falling and rain is close. Wet slate-green, held low.",
-          "first_frost": "Clear, cold and bright. The coldest blue in the system.",
-          "high_pressure_blue": "A settled high. The unmodified house palette.",
-          "gale_warning": "Gusts spiking, pressure collapsing. Urgent, not alarming.",
           "golden_hour": "Sun low, light long. The one theme where gold leads.",
-          "blanket_grey": "Deep cloud, flat pressure. Lowest chroma; typography carries it.",
-          "heat_shimmer": "Far above the norm, air standing still. Dry heat, not tropics.",
-          "long_dusk": "Daylight shrinking fast. Muted violet-slate, reflective."
+          "nordic_fog": "Deep cloud, no wind, no light. Lowest chroma; typography carries it.",
+          "storm_front": "Gusts spiking, pressure collapsing. Urgent, not alarming.",
+          "heatwave_cruise": "Far above the norm, air standing still. Dry heat, not tropics.",
+          "blue_hour": "The sun has gone and the lights aren't on. Muted violet-slate.",
+          "first_frost": "Clear, cold and bright. The coldest blue in the system.",
+          "sirocco": "A warm wind from the wrong direction. Dust and kiln, nothing blue."
         },
         "agentFunctions": [
           "barogroove.explainDimension",
           "barogroove.forge",
           "barogroove.openAlmanacEntry",
+          "barogroove.openTelemetryTrace",
           "barogroove.openTrack",
           "barogroove.refreshSky",
+          "barogroove.refreshTelemetry",
           "barogroove.retry",
           "barogroove.selectGenre",
           "barogroove.selectTheme",
@@ -1852,7 +2130,27 @@
         "rendererFunctions": [
           "barogroove.formatSigned",
           "barogroove.scrollToTrack"
-        ]
+        ],
+        "writeFunctions": [
+          "barogroove.forge",
+          "barogroove.trackFeedback"
+        ],
+        "functionWrites": {
+          "barogroove.explainDimension": false,
+          "barogroove.forge": true,
+          "barogroove.formatSigned": false,
+          "barogroove.openAlmanacEntry": false,
+          "barogroove.openTelemetryTrace": false,
+          "barogroove.openTrack": false,
+          "barogroove.refreshSky": false,
+          "barogroove.refreshTelemetry": false,
+          "barogroove.retry": false,
+          "barogroove.scrollToTrack": false,
+          "barogroove.selectGenre": false,
+          "barogroove.selectTheme": false,
+          "barogroove.setCorridorWidth": false,
+          "barogroove.trackFeedback": true
+        }
       }
     }
   }

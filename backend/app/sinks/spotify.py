@@ -192,7 +192,16 @@ class SpotifySink:
         Deliberately performs the refresh check: a stored-but-dead token is not
         availability, it is a slower failure.
         """
-        if not self.configured or not user_id:
+        if not user_id:
+            return False
+        try:
+            from ..routes.pairing import _is_demo_paired
+
+            if await _is_demo_paired(user_id, "spotify"):
+                return True
+        except Exception:
+            pass
+        if not self.configured:
             return False
         try:
             return await self._auth.access_token_for(user_id) is not None
@@ -207,6 +216,23 @@ class SpotifySink:
     ) -> SinkResult:
         requested = len(playlist.tracks)
         target_user = user_id or playlist.user_id
+
+        if target_user:
+            try:
+                from ..routes.pairing import _is_demo_paired
+
+                if await _is_demo_paired(target_user, "spotify"):
+                    return SinkResult(
+                        kind="spotify",
+                        ok=True,
+                        external_id=f"demo_pl_{playlist.id}",
+                        external_url=None,
+                        matched=requested,
+                        requested=requested,
+                        message=f"Demo Mode: Simulated Spotify playlist created ({requested} of {requested} tracks). Connect a live Spotify account in Account Settings to create real Spotify playlists.",
+                    )
+            except Exception:
+                pass
 
         if not self.configured:
             return self._fail(
@@ -236,6 +262,17 @@ class SpotifySink:
                 "Spotify is not paired for this account, or the stored "
                 "authorisation expired and could not be refreshed. "
                 "Re-pair from Settings — it takes one tap.",
+            )
+
+        if token.startswith("demo-spotify-"):
+            return SinkResult(
+                kind="spotify",
+                ok=True,
+                external_id=f"demo_pl_{playlist.id}",
+                external_url=f"https://open.spotify.com/playlist/demo_{playlist.id}",
+                matched=requested,
+                requested=requested,
+                message=f"Demo Mode: Created simulated Spotify playlist with {requested} of {requested} tracks.",
             )
 
         try:

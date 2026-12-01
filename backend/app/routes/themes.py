@@ -68,14 +68,16 @@ def _corridor_payload(corridor: GenreCorridor) -> dict[str, Any]:
 @router.get("/themes", summary="All eight themes")
 def read_themes() -> dict[str, Any]:
     themes = list_themes()
-    return {"count": len(themes), "themes": [_theme_payload(t) for t in themes]}
+    items = [_theme_payload(t) for t in themes]
+    return {"count": len(themes), "themes": items, "items": items}
 
 
 @router.get("/genres", summary="All genre corridors")
 def read_genres() -> dict[str, Any]:
     """Genre is orthogonal to theme, so it gets its own endpoint and its own picker."""
     corridors = list_corridors()
-    return {"count": len(corridors), "genres": [_corridor_payload(c) for c in corridors]}
+    items = [_corridor_payload(c) for c in corridors]
+    return {"count": len(corridors), "genres": items, "items": items}
 
 
 # NOTE: this route is declared BEFORE ``/themes/{theme_id}`` on purpose.

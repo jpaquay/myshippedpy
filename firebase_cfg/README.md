@@ -46,6 +46,13 @@ justifications live here. Each entry below maps one-to-one onto an entry in
 | `user_id ASC, created_at DESC` | `FeedbackRepository.for_user()` — the training set for the Almanac worker's ridge regression | The learning loop reads the most recent N signals per user. Recency ordering matters because the fit is time-weighted; without the index it would have to read the whole collection and sort in memory. |
 | `user_id ASC, signal ASC, created_at DESC` | "what have I skipped lately" — negative-signal analysis | Lets the fit pull loved and skipped rows separately rather than reading everything and partitioning client-side. Cheaper at the ten-thousand-row scale where it starts to matter. |
 
+### `scrobbles` and `track_catalog`
+
+| Collection | Fields | Serves |
+|---|---|---|
+| `scrobbles` | `lastfm_user ASC, uts DESC` / `artist_norm ASC` / `year ASC` | Almanac Scrobble Explorer & Sonic DNA Analytics — queries and filters user scrobbles in Firestore. |
+| `track_catalog` | `lastfm_user ASC, scrobble_count DESC` / `loved ASC` | Top scrobbled & loved track catalog lookup for seeding new weather-inspired Daylists. |
+
 ### `fieldOverrides` — indexes we deliberately turn **off**
 
 Single-field indexing is on by default for every field, including large nested
@@ -88,6 +95,17 @@ static file exists at the requested path. `/api/**`, `/mcp/**` and `/legacy`
 therefore come before the `**` SPA fallback. Reverse that order and every API
 call gets `index.html` with a 200 status, which is a spectacularly confusing
 failure mode for a frontend developer.
+
+`/favicon.ico` sits immediately before the `**` fallback for the same reason.
+`index.html` declares `<link rel="icon" type="image/png" href="favicon.png">`,
+but browsers *additionally* request `/favicon.ico` at the document root on
+their own, whatever the markup says. No static file exists at that path, so
+without this entry the request fell through to the SPA fallback and the browser
+got `index.html` — a few KB of HTML served in answer to an image request, which
+cannot decode as an icon and shows up as a failed favicon fetch in the logs.
+Mapping it to the `favicon.png` we already ship fixes it without adding a
+second binary asset to maintain; Firebase serves the destination file's own
+`image/png` content type, which browsers accept for a favicon.
 
 ### Cache headers
 

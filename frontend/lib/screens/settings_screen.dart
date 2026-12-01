@@ -12,7 +12,9 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api/client.dart';
 import '../api/models.dart';
@@ -21,8 +23,12 @@ import '../auth/auth_service.dart';
 import '../auth/pairing_service.dart';
 import '../config.dart';
 import '../providers.dart';
+import '../pwa/pwa_install.dart';
+import '../widgets/bg_disclosure.dart';
 import 'widgets/section.dart';
+import 'widgets/service_badge.dart';
 import 'widgets/status_notes.dart';
+import 'widgets/theme_mode_control.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -35,8 +41,67 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   PairingProvider? _connecting;
   Completer<void>? _cancel;
   String? _pairingMessage;
+  String _spotifyRedirectUri = 'https://bg.netdev.be/api/pair/spotify/callback';
+  final TextEditingController _lastfmUserCtrl =
+      TextEditingController(text: 'jpaquay');
+  final TextEditingController _spotifyManualCtrl = TextEditingController();
+  bool _showSpotifyManual = false;
+  bool _linkingUsername = false;
+  bool _exchangingManual = false;
 
-  Future<void> _connect(PairingProvider provider) async {
+  late final PwaInstallBridge _pwaBridge;
+
+  /// Anchors for the deep links set by the account menu and the header
+  /// connection badges (`settingsFocusProvider`).
+  final GlobalKey _appearanceKey = GlobalKey();
+  final GlobalKey _connectionsKey = GlobalKey();
+  final GlobalKey _installKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _pwaBridge = PwaInstallBridge(
+      onStateChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _pwaBridge.dispose();
+    _lastfmUserCtrl.dispose();
+    _spotifyManualCtrl.dispose();
+    super.dispose();
+  }
+
+  /// Consumes a one-shot [SettingsFocus] and brings its section into view.
+  void _consumeFocus(SettingsFocus? focus) {
+    if (focus == null) return;
+    final GlobalKey key = switch (focus.section) {
+      SettingsSection.appearance => _appearanceKey,
+      SettingsSection.connections => _connectionsKey,
+      SettingsSection.install => _installKey,
+      SettingsSection.account => _appearanceKey,
+    };
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(settingsFocusProvider.notifier).state = null;
+      final BuildContext? target = key.currentContext;
+      if (target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        alignment: 0.05,
+      );
+    });
+  }
+
+  Future<void> _connect(
+    PairingProvider provider, {
+    String? redirectUri,
+  }) async {
     final Completer<void> cancel = Completer<void>();
     setState(() {
       _connecting = provider;
@@ -46,7 +111,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     final PairingAttempt attempt = await ref
         .read(pairingServiceProvider)
-        .connect(provider, cancelled: cancel.future);
+        .connect(
+          provider,
+          redirectUri: redirectUri,
+          cancelled: cancel.future,
+        );
 
     if (!mounted) return;
 
@@ -55,6 +124,57 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _connecting = null;
       _cancel = null;
       _pairingMessage = attempt.ok ? null : attempt.message;
+    });
+  }
+
+  Future<void> _connectLastfmByUsername() async {
+    final String user = _lastfmUserCtrl.text.trim();
+    if (user.isEmpty) return;
+    setState(() {
+      _linkingUsername = true;
+      _pairingMessage = null;
+    });
+    final PairingAttempt attempt = await ref
+        .read(pairingServiceProvider)
+        .connectLastfmUsername(user);
+    if (!mounted) return;
+    ref.invalidate(pairingStatusProvider);
+    setState(() {
+      _linkingUsername = false;
+      _pairingMessage = attempt.ok ? null : attempt.message;
+    });
+    if (attempt.ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Last.fm connected as $user'),
+          backgroundColor: BgPalette.ok,
+        ),
+      );
+    }
+  }
+
+  Future<void> _completeSpotifyManual() async {
+    final String input = _spotifyManualCtrl.text.trim();
+    if (input.isEmpty) return;
+    setState(() {
+      _exchangingManual = true;
+      _pairingMessage = null;
+    });
+    final PairingAttempt attempt = await ref
+        .read(pairingServiceProvider)
+        .manualSpotifyExchange(
+          input,
+          redirectUri: _spotifyRedirectUri,
+        );
+    if (!mounted) return;
+    ref.invalidate(pairingStatusProvider);
+    setState(() {
+      _exchangingManual = false;
+      _pairingMessage = attempt.ok ? null : attempt.message;
+      if (attempt.ok) {
+        _spotifyManualCtrl.clear();
+        _showSpotifyManual = false;
+      }
     });
   }
 
@@ -91,14 +211,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final BgUser? user = ref.watch(authStateProvider).valueOrNull;
     final pairing = ref.watch(pairingStatusProvider);
     final health = ref.watch(healthProvider).valueOrNull;
+    _consumeFocus(ref.watch(settingsFocusProvider));
 
     return ListView(
-      padding: const EdgeInsets.symmetric(
-        horizontal: BgSpace.xl,
-        vertical: BgSpace.lg,
+      padding: EdgeInsets.fromLTRB(
+        BgBreak.gutter(context),
+        BgSpace.lg,
+        BgBreak.gutter(context),
+        BgSpace.bubbleClearance,
       ),
       children: <Widget>[
-        Text('Settings', style: Theme.of(context).textTheme.displaySmall),
+        Text('Settings', style: BgText.screenTitle(context)),
         const SizedBox(height: BgSpace.xxl),
 
         // --- Account --------------------------------------------------
@@ -153,8 +276,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
         const SizedBox(height: BgSpace.xxl),
 
+        // --- Appearance -------------------------------------------------
+        // The only home of the theme control (spec §7.4). One row, nothing
+        // else; the header and the navigation rail no longer carry a copy.
+        Section(
+          key: _appearanceKey,
+          eyebrow: 'APPEARANCE',
+          child: const ThemeModeControl(),
+        ),
+
+        const SizedBox(height: BgSpace.xxl),
+
         // --- Pairing --------------------------------------------------
         Section(
+          key: _connectionsKey,
           eyebrow: 'CONNECTED SERVICES',
           trailing: IconButton(
             tooltip: 'Refresh',
@@ -171,6 +306,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 const SizedBox(height: BgSpace.md),
               ],
+              // Status row first: two monochrome badges that tell the truth
+              // in all three states, including while the status request is
+              // still in flight. Same source of truth as the cards below —
+              // this is a second view, not a second store.
+              for (final BgService service in BgService.values)
+                ServiceStatusRow(
+                  service: service,
+                  link: BgServiceLink.of(pairing, service),
+                  onConnect: () => _connect(
+                    service.provider,
+                    redirectUri: service == BgService.spotify
+                        ? _spotifyRedirectUri
+                        : null,
+                  ),
+                  onDisconnect: () => _disconnect(service.provider),
+                ),
+              const SizedBox(height: BgSpace.md),
+
               pairing.when(
                 loading: () => const Padding(
                   padding: EdgeInsets.all(BgSpace.xl),
@@ -188,10 +341,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       connected: status.spotify,
                       account: status.spotifyAccount,
                       busy: _connecting == PairingProvider.spotify,
-                      onConnect: () => _connect(PairingProvider.spotify),
+                      onConnect: () => _connect(
+                        PairingProvider.spotify,
+                        redirectUri: _spotifyRedirectUri,
+                      ),
                       onDisconnect: () =>
                           _disconnect(PairingProvider.spotify),
                       onCancel: () => _cancel?.complete(),
+                      extraChild: status.spotify
+                          ? null
+                          : _SpotifySetupBox(
+                              redirectUri: _spotifyRedirectUri,
+                              onRedirectChanged: (String uri) =>
+                                  setState(() => _spotifyRedirectUri = uri),
+                              showManual: _showSpotifyManual,
+                              onToggleManual: () => setState(
+                                () => _showSpotifyManual = !_showSpotifyManual,
+                              ),
+                              manualController: _spotifyManualCtrl,
+                              exchangingManual: _exchangingManual,
+                              onCompleteManual: _completeSpotifyManual,
+                            ),
                     ),
                     const SizedBox(height: BgSpace.md),
                     _PairingCard(
@@ -202,6 +372,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       onConnect: () => _connect(PairingProvider.lastfm),
                       onDisconnect: () => _disconnect(PairingProvider.lastfm),
                       onCancel: () => _cancel?.complete(),
+                      extraChild: status.lastfm
+                          ? null
+                          : _LastfmQuickLinkBox(
+                              controller: _lastfmUserCtrl,
+                              busy: _linkingUsername,
+                              onLinkUsername: _connectLastfmByUsername,
+                            ),
                     ),
                   ],
                 ),
@@ -212,10 +389,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
         const SizedBox(height: BgSpace.xxl),
 
-        // --- Backend --------------------------------------------------
-        Section(
-          eyebrow: 'BACKEND',
-          child: Card(
+        // --- Install ---------------------------------------------------
+        // Relocated from the AppBar (spec §1, row 2). A one-time action does
+        // not earn permanent header space, and the three-step instructions
+        // are rung 1 here rather than a bottom sheet.
+        if (!_pwaBridge.isStandalone) ...<Widget>[
+          Section(
+            key: _installKey,
+            eyebrow: 'INSTALL',
+            child: _InstallCard(bridge: _pwaBridge),
+          ),
+          const SizedBox(height: BgSpace.xxl),
+        ],
+
+        // --- Backend ----------------------------------------------------
+        // §3.5 row 5: diagnostics, not settings — rung 1, collapsed on a
+        // phone and open from 900 px up.
+        //
+        // §2 rule 2 keeps the degraded notes out of it: an error is never
+        // collapsed, so it renders above the tile rather than inside it.
+        if (health != null && health.degraded.isNotEmpty) ...<Widget>[
+          DegradedNotes(
+            title: 'Degraded right now',
+            notes: health.degraded,
+          ),
+          const SizedBox(height: BgSpace.lg),
+        ],
+        BgDisclosure(
+          label: 'Backend',
+          initiallyExpanded: BgBreak.disclosureDefaultOpen(context),
+          builder: (BuildContext context) => Card(
             child: Padding(
               padding: const EdgeInsets.all(BgSpace.lg),
               child: Column(
@@ -243,25 +446,155 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           .join(', '),
                     ),
                   ],
-                  if (health != null && health.degraded.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: BgSpace.lg),
-                    DegradedNotes(
-                      title: 'Degraded right now',
-                      notes: health.degraded,
-                    ),
-                  ],
                 ],
               ),
             ),
           ),
         ),
 
-        const SizedBox(height: BgSpace.xxl),
+        const SizedBox(height: BgSpace.xl),
 
-        // --- About ----------------------------------------------------
-        const Section(eyebrow: 'ABOUT', child: _AboutCard()),
+        // --- About ------------------------------------------------------
+        // §3.5 row 6: also rung 1.
+        BgDisclosure(
+          label: 'About',
+          initiallyExpanded: BgBreak.disclosureDefaultOpen(context),
+          builder: (BuildContext context) => const _AboutCard(),
+        ),
 
         const SizedBox(height: BgSpace.xxl),
+      ],
+    );
+  }
+}
+
+/// The relocated PWA install affordance. Rung 0 is one line and one button;
+/// the platform-by-platform instructions are rung 1, because they are long
+/// and are needed exactly once.
+class _InstallCard extends StatelessWidget {
+  const _InstallCard({required this.bridge});
+
+  final PwaInstallBridge bridge;
+
+  @override
+  Widget build(BuildContext context) {
+    final BgColors bg = Theme.of(context).bg;
+    final bool ready = bridge.isInstallable;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(BgSpace.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  Icons.add_to_home_screen,
+                  size: BgIcon.inline,
+                  color: bg.inkSecondary,
+                ),
+                const SizedBox(width: BgSpace.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        'Install BAROGROOVE',
+                        style: BgText.rowTitle(context),
+                      ),
+                      Text(
+                        ready
+                            ? 'Runs standalone, offline-capable, no browser chrome.'
+                            : 'Your browser has not offered an install prompt. '
+                                'The steps below always work.',
+                        style: BgText.caption(context),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: BgSpace.md),
+                if (ready)
+                  FilledButton(
+                    onPressed: () {
+                      HapticFeedback.lightImpact();
+                      unawaited(bridge.triggerInstall());
+                    },
+                    child: const Text('Install'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: BgSpace.md),
+            // Was a hand-rolled copy of the rung-1 chrome, with its open/closed
+            // flag lifted all the way into the screen's State. The shared
+            // widget draws the same header and owns the flag itself.
+            const BgDisclosure(
+              label: 'How to install',
+              builder: _installSteps,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The three platform recipes, built only once `HOW TO INSTALL` is opened.
+Widget _installSteps(BuildContext context) => const Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _InstallStep(
+          icon: Icons.computer_outlined,
+          title: 'Desktop Chrome / Edge',
+          body: 'Use the install icon at the right of the address bar, '
+              'or the browser menu → “Install page as app…”.',
+        ),
+        SizedBox(height: BgSpace.sm),
+        _InstallStep(
+          icon: Icons.phone_android_outlined,
+          title: 'Android Chrome',
+          body: 'Browser menu → “Add to Home screen” / “Install app”.',
+        ),
+        SizedBox(height: BgSpace.sm),
+        _InstallStep(
+          icon: Icons.phone_iphone_outlined,
+          title: 'iOS Safari',
+          body: 'Share → “Add to Home Screen”.',
+        ),
+      ],
+    );
+
+class _InstallStep extends StatelessWidget {
+  const _InstallStep({
+    required this.icon,
+    required this.title,
+    required this.body,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+
+  @override
+  Widget build(BuildContext context) {
+    final BgColors bg = Theme.of(context).bg;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Icon(icon, size: BgIcon.inline, color: bg.inkSecondary),
+        const SizedBox(width: BgSpace.sm),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(title, style: BgText.rowSubtitle(context)),
+              Text(body, style: BgText.caption(context)),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -276,6 +609,7 @@ class _PairingCard extends StatelessWidget {
     required this.onDisconnect,
     required this.onCancel,
     this.account,
+    this.extraChild,
   });
 
   final PairingProvider provider;
@@ -285,6 +619,7 @@ class _PairingCard extends StatelessWidget {
   final VoidCallback onConnect;
   final VoidCallback onDisconnect;
   final VoidCallback onCancel;
+  final Widget? extraChild;
 
   @override
   Widget build(BuildContext context) {
@@ -346,7 +681,11 @@ class _PairingCard extends StatelessWidget {
                 else
                   FilledButton(
                     onPressed: onConnect,
-                    child: const Text('Connect'),
+                    child: Text(
+                      provider == PairingProvider.spotify
+                          ? 'Authorize Spotify'
+                          : 'Web OAuth',
+                    ),
                   ),
               ],
             ),
@@ -359,6 +698,10 @@ class _PairingCard extends StatelessWidget {
                 style: text.bodySmall?.copyWith(color: BgPalette.gold600),
               ),
             ],
+            if (extraChild != null) ...<Widget>[
+              const SizedBox(height: BgSpace.md),
+              extraChild!,
+            ],
             if (busy) ...<Widget>[
               const SizedBox(height: BgSpace.md),
               Text(
@@ -370,6 +713,270 @@ class _PairingCard extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SpotifySetupBox extends StatelessWidget {
+  const _SpotifySetupBox({
+    required this.redirectUri,
+    required this.onRedirectChanged,
+    required this.showManual,
+    required this.onToggleManual,
+    required this.manualController,
+    required this.exchangingManual,
+    required this.onCompleteManual,
+  });
+
+  final String redirectUri;
+  final ValueChanged<String> onRedirectChanged;
+  final bool showManual;
+  final VoidCallback onToggleManual;
+  final TextEditingController manualController;
+  final bool exchangingManual;
+  final VoidCallback onCompleteManual;
+
+  static const List<String> _presets = <String>[
+    'https://bg.netdev.be/api/pair/spotify/callback',
+    'https://bg.netdev.be/callback',
+    'http://localhost:8080/callback',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+
+    return Container(
+      padding: const EdgeInsets.all(BgSpace.md),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BgSpace.brSm,
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.tune, size: 15, color: colors.primary),
+              const SizedBox(width: BgSpace.xs),
+              Expanded(
+                child: Text(
+                  'SPOTIFY REDIRECT URI CONFIGURATION',
+                  style: text.labelSmall?.copyWith(
+                    color: colors.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: BgSpace.sm),
+                ),
+                onPressed: () {
+                  launchUrl(
+                    Uri.parse(
+                      'https://developer.spotify.com/dashboard',
+                    ),
+                    mode: LaunchMode.externalApplication,
+                  );
+                },
+                icon: const Icon(Icons.open_in_new, size: 14),
+                label: const Text('Spotify App Dashboard'),
+              ),
+            ],
+          ),
+          const SizedBox(height: BgSpace.xs),
+          Text(
+            'Ensure the active Redirect URI below is listed in your Spotify Developer Dashboard settings:',
+            style: text.bodySmall,
+          ),
+          const SizedBox(height: BgSpace.sm),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: BgSpace.sm,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BgSpace.brSm,
+                    border: Border.all(color: colors.outlineVariant),
+                  ),
+                  child: SelectableText(
+                    redirectUri,
+                    style: text.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      color: colors.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: BgSpace.sm),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: redirectUri));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Copied $redirectUri to clipboard'),
+                      duration: const Duration(seconds: 2),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.copy, size: 14),
+                label: const Text('Copy URI'),
+              ),
+            ],
+          ),
+          const SizedBox(height: BgSpace.sm),
+          Wrap(
+            spacing: BgSpace.xs,
+            runSpacing: BgSpace.xs,
+            children: <Widget>[
+              for (final String preset in _presets)
+                ChoiceChip(
+                  label: Text(
+                    preset.replaceFirst('https://bg.netdev.be', ''),
+                    style: text.bodySmall?.copyWith(fontSize: 11),
+                  ),
+                  selected: redirectUri == preset,
+                  onSelected: (_) => onRedirectChanged(preset),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+          const SizedBox(height: BgSpace.xs),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+              ),
+              onPressed: onToggleManual,
+              icon: Icon(
+                showManual ? Icons.expand_less : Icons.expand_more,
+                size: 16,
+              ),
+              label: Text(
+                showManual
+                    ? 'Hide manual callback paste'
+                    : 'Redirected to localhost? Paste callback URL / code here',
+                style: text.bodySmall?.copyWith(color: colors.primary),
+              ),
+            ),
+          ),
+          if (showManual) ...<Widget>[
+            const SizedBox(height: BgSpace.xs),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: manualController,
+                    style: text.bodySmall,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText:
+                          'Paste full callback URL (e.g. http://localhost:8080/callback?code=...)',
+                      border: OutlineInputBorder(
+                        borderRadius: BgSpace.brSm,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: BgSpace.sm),
+                FilledButton.tonal(
+                  onPressed: exchangingManual ? null : onCompleteManual,
+                  child: Text(exchangingManual ? 'Pairing…' : 'Complete'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LastfmQuickLinkBox extends StatelessWidget {
+  const _LastfmQuickLinkBox({
+    required this.controller,
+    required this.busy,
+    required this.onLinkUsername,
+  });
+
+  final TextEditingController controller;
+  final bool busy;
+  final VoidCallback onLinkUsername;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+
+    return Container(
+      padding: const EdgeInsets.all(BgSpace.md),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BgSpace.brSm,
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'INSTANT LINK BY USERNAME (RECOMMENDED)',
+            style: text.labelSmall?.copyWith(
+              color: colors.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: BgSpace.xs),
+          Text(
+            'Link your public Last.fm taste profile directly in one click — no browser redirect needed:',
+            style: text.bodySmall,
+          ),
+          const SizedBox(height: BgSpace.sm),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  style: text.bodyMedium,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    prefixIcon: Icon(Icons.person_outline, size: 18),
+                    hintText: 'Last.fm username (e.g. jpaquay)',
+                    border: OutlineInputBorder(
+                      borderRadius: BgSpace.brSm,
+                    ),
+                  ),
+                  onSubmitted: (_) => onLinkUsername(),
+                ),
+              ),
+              const SizedBox(width: BgSpace.sm),
+              FilledButton.icon(
+                onPressed: busy ? null : onLinkUsername,
+                icon: busy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.bolt, size: 16),
+                label: const Text('Link Username'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

@@ -1,20 +1,17 @@
-# myshippedpy — Agentic Engineering & Workspace Guide (`Apps/myshippedpy`)
+# BAROGROOVE — Agentic Engineering Guide (`Apps/bgwork/BGgroove`)
 
 | Field | Value |
 | :--- | :--- |
-| **Module / Repository** | `Apps/myshippedpy` |
-| **Operational Zone** | `Apps/` |
-| **Git Author Identity** | `jpaquay+github@gmail.com` |
-| **Primary GCP Region** | `europe-west1` (Belgium) · DR `europe-west4` (Netherlands) |
-| **Preferred AI Models** | `gemini-4-argon` (Reasoning/Orchestration) · `gemini-3.8-live-avatar` (Live Avatar) |
+| **Service / Domain** | `barogroove-api` · `https://bg.netdev.be` |
+| **GCP Project / Region** | `netdev-firebase` · `europe-west1` (Belgium) |
+| **Git Author Identity** | `jpaquay+github@gmail.com` (`~/.gitconfig-personal`) |
+| **Preferred AI Models** | `gemini-4-hydrogen` (Fast Forge) · `gemini-4-neon` (Deep Analytics) |
 
----
-
-## 1. Operational & Security Guardrails
-
-1. **Zero Hardcoded Credentials**: Store all secrets in Google Cloud Secret Manager (`gcloud secrets`) or runtime environment variables; never commit `.env`, `*.pem`, or `*.key` artifacts.
-2. **Non-Interactive CLI Execution**: Pass `--quiet` (`-q`) and explicit `--project` / `--region=europe-west1` flags to `gcloud`, and set `GH_PROMPT_DISABLED=1` for GitHub CLI commands.
-3. **3-Tier Documentation Standard**:
-   - Module overview & quickstart: [`README.md`](README.md)
-   - Engineering learnings & operational gotchas: [`docs/LEARNINGS.md`](docs/LEARNINGS.md)
-   - Workspace freshness index: [`../../docs/DOCUMENTATION.md`](../../docs/DOCUMENTATION.md)
+## 1. Security & Operational Guardrails
+1. **Zero Hardcoded Secrets**: Resolve all secrets via Google Cloud Secret Manager (`sm://` / `secretKeyRef`) or runtime env vars. Never commit `.env`, `*.pem`, `*.key`, or `frontend/build/web/` artifacts.
+2. **Fail-Closed Production Auth**: Outside `local`/`test`, every user-scoped route (`/api/almanac/*`, `/api/telemetry/*`, `/api/dataviz/*`, live `/api/advisor/*`) must require a verified token and reject `X-Barogroove-User`.
+3. **Delimited Manifest Placeholders**: Use `__PROJECT_ID__`, `__PROJECT_NUMBER__`, and `__IMAGE_URL__` in `deploy/cloudrun.yaml` so `sed` never rewrites `BG_FIREBASE_PROJECT_ID`.
+4. **3-Tier Documentation**:
+   - Overview & quickstart: [`README.md`](README.md)
+   - Architecture review: [`docs/ARCHITECTURE_REVIEW.md`](docs/ARCHITECTURE_REVIEW.md)
+   - Engineering learnings: [`docs/LEARNINGS.md`](docs/LEARNINGS.md)

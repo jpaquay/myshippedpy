@@ -20,7 +20,7 @@ class BgConfig {
   /// Hosting. The localhost default is for `flutter run`.
   static const String apiBase = String.fromEnvironment(
     'BG_API_BASE',
-    defaultValue: 'http://localhost:8000',
+    defaultValue: '',
   );
 
   /// Set to `true` in a production build to make the app refuse to fall back

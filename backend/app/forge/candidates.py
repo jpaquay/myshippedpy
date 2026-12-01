@@ -346,7 +346,7 @@ async def gather_candidates(
             if ledger is not None:
                 ledger.note("candidates", f"taste-graph retrieval failed ({exc}); theme-only")
             taste_tracks = []
-    elif ledger is not None and taste is not None and taste.source != "empty":
+    elif ledger is not None and taste is not None and taste.source not in ("empty", "none"):
         ledger.note("candidates", "taste profile too thin to seed retrieval; theme-only")
 
     for track in taste_tracks:

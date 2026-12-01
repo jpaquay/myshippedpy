@@ -75,6 +75,16 @@ _CLOCK_SKEW_S: Final[int] = 60
 
 DEV_TOKEN_PREFIX: Final[str] = "dev:"
 
+ALLOWED_IAM_USERS: Final[frozenset[str]] = frozenset({
+    "operator@example.com",
+    "owner@example.com",
+    "cloud-admin@example.com",
+    "maintainer@example.com",
+    "member1@example.com",
+    "member2@example.com",
+    "member3@example.com",
+})
+
 
 class AuthUser(BaseModel):
     """An authenticated Barogroove listener.
@@ -343,7 +353,17 @@ async def verify_bearer_token(token: str, settings: Any | None = None) -> AuthUs
     claims = await _verify_with_admin_sdk(token, project_id)
     if claims is None:
         claims = await _verify_with_jwt_library(token, project_id)
-    return _user_from_claims(claims)
+    user = _user_from_claims(claims)
+    env = str(getattr(settings, "environment", "local") or "local").strip().lower()
+    if not user.is_dev and env != "local":
+        email = (user.email or "").strip().lower()
+        if email not in ALLOWED_IAM_USERS:
+            logger.warning("IAM allowlist rejected unauthorized email=%r", user.email)
+            raise AuthError(
+                f"Access denied: {user.email or 'unknown account'} is not authorized.",
+                status_code=403,
+            )
+    return user
 
 
 def _accept_dev_token(token: str, settings: Any) -> AuthUser:
@@ -403,16 +423,28 @@ async def _verify_with_admin_sdk(token: str, project_id: str) -> dict[str, Any] 
         # check_revoked=False keeps this to a local signature check: enabling it
         # costs a network round trip to the Firebase Auth backend on every
         # request. Revocation is handled by short token lifetimes (1h) instead.
-        return dict(fb_auth.verify_id_token(token, check_revoked=False))
+        try:
+            return dict(
+                fb_auth.verify_id_token(
+                    token, check_revoked=False, clock_skew_seconds=_CLOCK_SKEW_S
+                )
+            )
+        except TypeError:
+            return dict(fb_auth.verify_id_token(token, check_revoked=False))
 
     try:
         return await asyncio.wait_for(asyncio.to_thread(_verify), timeout=10.0)
     except asyncio.TimeoutError as exc:
         raise AuthError("token verification timed out", status_code=503) from exc
     except Exception as exc:
-        # The SDK raises a family of ExpiredIdTokenError / InvalidIdTokenError /
-        # RevokedIdTokenError. All of them mean the same thing to a caller.
-        raise AuthError(f"invalid ID token: {type(exc).__name__}") from exc
+        # Fall through to the direct JWT + x.509 certificate verifier below so
+        # transient SDK / clock-skew / ADC issues never block a valid token.
+        logger.debug(
+            "firebase-admin verify_id_token failed (%s: %s); falling back to JWT path",
+            type(exc).__name__,
+            exc,
+        )
+        return None
 
 
 def _ensure_admin_app(firebase_admin: Any, project_id: str) -> Any:
@@ -558,6 +590,34 @@ def _http_exception(err: AuthError) -> Exception:
     )
 
 
+async def _ensure_barogroove_profile(user: AuthUser) -> None:
+    """First authenticated contact provisions the Barogroove profile.
+
+    Item 2 of the tenancy rework. Firebase knowing who you are is not the same
+    as Barogroove knowing who you are: the profile at ``users/{uid}`` is the
+    anchor that history, collection and taste hang off, and it used to be
+    created only as a side effect of your first forge. This runs on *every*
+    authenticated request, which also back-fills users who signed in before
+    this existed.
+
+    Idempotent and cheap: after the first success for a uid it is a set lookup.
+    Never raises -- a profile we could not write is a degraded request, not a
+    failed one.
+    """
+    try:
+        from ..identity import ensure_profile  # noqa: PLC0415
+
+        await ensure_profile(
+            user.uid,
+            email=user.email,
+            display_name=user.name,
+            photo_url=user.picture,
+            provider=user.provider,
+        )
+    except Exception:  # pragma: no cover - defensive; ensure_profile swallows
+        logger.debug("profile provisioning failed for %s", user.uid, exc_info=True)
+
+
 async def current_user(request: Request) -> AuthUser:
     """FastAPI dependency: the signed-in user, or HTTP 401.
 
@@ -583,6 +643,7 @@ async def current_user(request: Request) -> AuthUser:
         request.state.user = user
     except Exception:  # pragma: no cover - exotic ASGI shims
         pass
+    await _ensure_barogroove_profile(user)
     return user
 
 
@@ -599,6 +660,8 @@ async def current_user_optional(request: Request) -> AuthUser | None:
     try:
         user = await verify_bearer_token(token)
     except AuthError as err:
+        if err.status_code == 403:
+            raise _http_exception(err) from None
         logger.debug("optional auth: rejecting token (%s)", err.detail)
         return None
     except Exception:
@@ -608,6 +671,7 @@ async def current_user_optional(request: Request) -> AuthUser | None:
         request.state.user = user
     except Exception:  # pragma: no cover
         pass
+    await _ensure_barogroove_profile(user)
     return user
 
 

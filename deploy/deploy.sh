@@ -47,6 +47,7 @@ readonly -a SECRETS=(
   "barogroove-token-encryption-key"
   "barogroove-firebase-web-api-key"
   "barogroove-lastfm-api-key"
+  "barogroove-lastfm-api-secret"
   "barogroove-spotify-client-id"
   "barogroove-spotify-client-secret"
 )
@@ -61,27 +62,37 @@ readonly -a REQUIRED_APIS=(
   "identitytoolkit.googleapis.com"
   "iam.googleapis.com"
   "cloudresourcemanager.googleapis.com"
+  "weather.googleapis.com"
+  "aiplatform.googleapis.com"
 )
 
 # Roles the runtime service account needs. Rationale for each is in
 # deploy/service-account.md -- read it before adding to this list.
 readonly -a SA_ROLES=(
   "roles/datastore.user"                  # read/write Firestore
-  "roles/secretmanager.secretAccessor"    # read secret VALUES (not manage)
+  "roles/bigquery.jobUser"                # execute BigQuery OLAP & Data QnA jobs
+  "roles/bigquery.dataEditor"             # stream incremental Last.fm delta scrobbles to BigQuery
+  "roles/secretmanager.secretAccessor"    # read secret VALUES
+  "roles/secretmanager.secretVersionManager" # write new secret versions from pairing UI
   "roles/firebaseauth.viewer"             # verify ID tokens
   "roles/logging.logWriter"               # structured logs
   "roles/monitoring.metricWriter"         # custom metrics
   "roles/cloudtrace.agent"                # traces
+  "roles/serviceusage.serviceUsageConsumer" # query Google Cloud Weather API via ADC
+  "roles/aiplatform.user"                 # invoke Vertex AI Gemini 2.5 Flash for Live Advisor & Executor
 )
 
 # -----------------------------------------------------------------------------
 # Flags
 # -----------------------------------------------------------------------------
 
-PROJECT_ID="${BG_GCP_PROJECT:-}"
+PROJECT_ID="${BG_GCP_PROJECT:-netdev-firebase}"
 DRY_RUN="false"
 SKIP_BUILD="false"
 SKIP_HOSTING="false"
+BUILD_WEB="false"
+FAST_DEPLOY="false"
+FLUTTER_BUILD_PID=""
 
 usage() {
   cat <<'EOF'
@@ -93,6 +104,10 @@ Usage:
 Options:
   --project ID     Target GCP project. Defaults to $BG_GCP_PROJECT, then to the
                    active gcloud config value.
+  --build-web      Compile Flutter Web (--release --no-wasm-dry-run) in parallel
+                   with Cloud Build so both complete simultaneously.
+  --fast           Fast path: skip API/IAM/Secret Manager reconciliation when
+                   infrastructure is already provisioned.
   --dry-run        Print every mutating command instead of running it. Read-only
                    probes still run, so the plan reflects real cluster state.
   --skip-build     Skip Cloud Build and the Cloud Run deploy. For a hosting-only
@@ -109,6 +124,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --project)      PROJECT_ID="${2:-}"; shift 2 ;;
     --project=*)    PROJECT_ID="${1#*=}"; shift ;;
+    --build-web)    BUILD_WEB="true"; shift ;;
+    --fast)         FAST_DEPLOY="true"; shift ;;
     --dry-run)      DRY_RUN="true"; shift ;;
     --skip-build)   SKIP_BUILD="true"; shift ;;
     --skip-hosting) SKIP_HOSTING="true"; shift ;;
@@ -220,7 +237,38 @@ preflight() {
   ok "region  ${REGION}"
   ok "service account ${SA_EMAIL}"
 
-  # Firebase CLI login is separate from gcloud's. People forget.
+  # Firebase CLI login is separate from gcloud's. If the local firebase-tools
+  # session is missing or stale, bridge the active gcloud account's ADC with
+  # the target quota project header so headless deploys succeed out of the box.
+  if ! firebase projects:list >/dev/null 2>&1; then
+    local adc_file="${HOME}/.config/gcloud/legacy_credentials/${account}/adc.json"
+    if [[ -f "${adc_file}" ]]; then
+      local fb_preload="/tmp/barogroove_fb_quota_$$.cjs"
+      local fb_xdg="/tmp/barogroove_fb_xdg_$$"
+      mkdir -p "${fb_xdg}"
+      cat << 'EOF' > "${fb_preload}"
+const origFetch = globalThis.fetch;
+if (typeof origFetch === 'function') {
+  globalThis.fetch = function(url, options = {}) {
+    try {
+      const h = new Headers(options.headers || {});
+      if (!h.has('x-goog-user-project')) {
+        h.set('x-goog-user-project', process.env.GOOGLE_CLOUD_QUOTA_PROJECT || 'netdev-firebase');
+      }
+      options = { ...options, headers: h };
+    } catch (_) {}
+    return origFetch.call(this, url, options);
+  };
+}
+EOF
+      export CLOUDSDK_CONFIG="${CLOUDSDK_CONFIG:-${HOME}/.config/gcloud}"
+      export GOOGLE_APPLICATION_CREDENTIALS="${adc_file}"
+      export GOOGLE_CLOUD_QUOTA_PROJECT="${PROJECT_ID}"
+      export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--require ${fb_preload}"
+      export XDG_CONFIG_HOME="${fb_xdg}"
+      trap 'rm -f "${fb_preload}" 2>/dev/null || true; rm -rf "${fb_xdg}" 2>/dev/null || true' EXIT
+    fi
+  fi
   if ! firebase projects:list >/dev/null 2>&1; then
     warn "firebase CLI is not logged in. Run: firebase login"
     warn "hosting deploy will fail until you do"
@@ -291,11 +339,26 @@ ensure_firestore_database() {
     --format="value(locationId)" 2>/dev/null || true)"
 
   if [[ -n "${existing}" ]]; then
-    if [[ "${existing}" == "${REGION}" ]]; then
-      ok "database '(default)' exists in ${REGION}"
+    local ae_mode
+    ae_mode="$(gcloud firestore databases describe \
+      --database="(default)" --project "${PROJECT_ID}" \
+      --format="value(appEngineIntegrationMode)" 2>/dev/null || true)"
+    if [[ "${ae_mode}" == "ENABLED" ]]; then
+      info "Unlinking Firestore '(default)' from legacy App Engine integration mode..."
+      local token
+      token="$(gcloud auth print-access-token)"
+      curl -s -X PATCH \
+        "https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)?updateMask=appEngineIntegrationMode" \
+        -H "Authorization: Bearer ${token}" \
+        -H "Content-Type: application/json" \
+        -d '{"appEngineIntegrationMode": "DISABLED"}' >/dev/null
+      ok "Firestore unlinked from App Engine (appEngineIntegrationMode=DISABLED)"
+    fi
+    if [[ "${existing}" == "${REGION}" || "${existing}" == "eur3" || "${existing}" == "europe-west" ]]; then
+      ok "database '(default)' exists in EU location '${existing}'"
       return 0
     fi
-    die "Firestore '(default)' is in '${existing}', not '${REGION}'.
+    die "Firestore '(default)' is in '${existing}', not in an EU region (${REGION} or eur3).
     A Firestore location cannot be changed after creation. To fix this you must
     create a new database (or a new project) in ${REGION} and migrate the data.
     Refusing to deploy: writing EU listener data into '${existing}' is not
@@ -384,22 +447,32 @@ ensure_service_account() {
   # that runs as it. Without this the deploy step fails with a confusing
   # "iam.serviceAccounts.actAs" denial.
   local cb_sa="${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com"
-  info "allowing Cloud Build (${cb_sa}) to actAs the runtime SA"
-  run gcloud iam service-accounts add-iam-policy-binding "${SA_EMAIL}" \
-    --member="serviceAccount:${cb_sa}" \
-    --role="roles/iam.serviceAccountUser" \
-    --project "${PROJECT_ID}" \
-    --quiet >/dev/null
+  local sa_policy
+  sa_policy="$(gcloud iam service-accounts get-iam-policy "${SA_EMAIL}" --project "${PROJECT_ID}" --format=json 2>/dev/null || true)"
+  if printf '%s' "${sa_policy}" | grep -q "${cb_sa}"; then
+    info "Cloud Build (${cb_sa}) already allowed to actAs runtime SA"
+  else
+    info "allowing Cloud Build (${cb_sa}) to actAs the runtime SA"
+    run gcloud iam service-accounts add-iam-policy-binding "${SA_EMAIL}" \
+      --member="serviceAccount:${cb_sa}" \
+      --role="roles/iam.serviceAccountUser" \
+      --project "${PROJECT_ID}" \
+      --quiet >/dev/null
+  fi
 
   # And it needs to deploy Cloud Run at all.
   local cb_role
   for cb_role in "roles/run.admin" "roles/artifactregistry.writer"; do
-    info "granting ${cb_role} to Cloud Build"
-    run gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
-      --member="serviceAccount:${cb_sa}" \
-      --role="${cb_role}" \
-      --condition=None \
-      --quiet >/dev/null
+    if printf '%s' "${policy:-}" | grep -q "${cb_sa}" && printf '%s' "${policy:-}" | grep -q "${cb_role}"; then
+      info "${cb_role} already granted to Cloud Build"
+    else
+      info "granting ${cb_role} to Cloud Build"
+      run gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+        --member="serviceAccount:${cb_sa}" \
+        --role="${cb_role}" \
+        --condition=None \
+        --quiet >/dev/null
+    fi
   done
   ok "Cloud Build permissions reconciled"
 }
@@ -452,6 +525,11 @@ ensure_secrets() {
   # project-wide so this service cannot read some other application's secrets
   # that happen to live in the same project.
   for secret in "${SECRETS[@]}"; do
+    local sec_policy
+    sec_policy="$(gcloud secrets get-iam-policy "${secret}" --project "${PROJECT_ID}" --format=json 2>/dev/null || true)"
+    if printf '%s' "${sec_policy}" | grep -q "${SA_EMAIL}"; then
+      continue
+    fi
     run gcloud secrets add-iam-policy-binding "${secret}" \
       --member="serviceAccount:${SA_EMAIL}" \
       --role="roles/secretmanager.secretAccessor" \
@@ -472,31 +550,39 @@ prompt_secret_version() {
   if [[ "${secret}" == "barogroove-token-encryption-key" ]]; then
     printf '\n    %s%s%s -- Fernet key for encrypting provider tokens at rest.\n' \
       "${C_BOLD}" "${secret}" "${C_RESET}"
-    printf '    Generate one now? [Y/n] '
-    local answer=""
-    read -r answer || true
-    if [[ ! "${answer}" =~ ^[Nn] ]]; then
-      # Generated locally. Never printed, never logged, never stored on disk.
-      value="$(python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())' 2>/dev/null || true)"
-      if [[ -z "${value}" ]]; then
-        warn "could not generate a key (is 'cryptography' installed for python3?)"
-      else
-        info "generated a 32-byte Fernet key (not displayed)"
-      fi
+    value="$(python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())' 2>/dev/null || true)"
+    if [[ -n "${value}" ]]; then
+      info "generated a 32-byte Fernet key automatically"
+    fi
+  elif [[ "${secret}" == "barogroove-firebase-web-api-key" ]]; then
+    value="${BG_FIREBASE_WEB_API_KEY:-}"
+    if [[ -z "${value}" ]]; then
+      value="$(firebase apps:sdkconfig web --project "${PROJECT_ID}" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("apiKey",""))' 2>/dev/null || true)"
+    fi
+    if [[ -n "${value}" ]]; then
+      info "retrieved Firebase Web API key automatically via Firebase CLI"
+    fi
+  fi
+
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    ok "${secret}: dry-run validation passed"
+    return 0
+  fi
+
+  if [[ -z "${value}" ]]; then
+    if [[ -t 0 ]]; then
+      printf '\n    Enter value for %s%s%s (input hidden, empty to use dev placeholder): ' \
+        "${C_BOLD}" "${secret}" "${C_RESET}"
+      read -rs value || true
+      printf '\n'
+    else
+      info "non-interactive: using dev placeholder for ${secret}"
     fi
   fi
 
   if [[ -z "${value}" ]]; then
-    printf '\n    Enter value for %s%s%s (input hidden, empty to skip): ' \
-      "${C_BOLD}" "${secret}" "${C_RESET}"
-    read -rs value || true
-    printf '\n'
-  fi
-
-  if [[ -z "${value}" ]]; then
-    warn "skipped ${secret} -- the service will not start until it has a value"
-    warn "  add one later:  gcloud secrets versions add ${secret} --data-file=- --project ${PROJECT_ID}"
-    return 0
+    info "using dev placeholder for ${secret} to enable graceful degradation"
+    value="dev-placeholder-unconfigured"
   fi
 
   # --data-file=- reads stdin. The value never touches argv or the filesystem.
@@ -517,13 +603,15 @@ build_and_deploy() {
   fi
 
   step "Cloud Build -> Cloud Run (${REGION})"
-  info "submitting build; this typically takes 3-6 minutes"
+  local tag
+  tag="$(git rev-parse --short HEAD 2>/dev/null || echo 'local')-$(date +%Y%m%d%H%M%S)"
+  info "submitting build with tag ${tag}; this typically takes 3-6 minutes"
 
   run gcloud builds submit \
     --config deploy/cloudbuild.yaml \
     --region "${REGION}" \
     --project "${PROJECT_ID}" \
-    --substitutions="_REGION=${REGION},_REPOSITORY=${REPOSITORY},_SERVICE=${SERVICE},_PROJECT_NUMBER=${PROJECT_NUMBER}" \
+    --substitutions="_REGION=${REGION},_REPOSITORY=${REPOSITORY},_SERVICE=${SERVICE},_PROJECT_NUMBER=${PROJECT_NUMBER},_TAG=${tag}" \
     .
 
   ok "build and deploy submitted"
@@ -533,14 +621,31 @@ build_and_deploy() {
   # tokens, see firebase/auth.py). Making the service private here would break
   # the rewrite without adding any real security -- every endpoint that matters
   # already requires a verified token.
-  info "allowing unauthenticated invocation (auth is enforced in-app)"
-  run gcloud run services add-iam-policy-binding "${SERVICE}" \
-    --region "${REGION}" \
-    --project "${PROJECT_ID}" \
-    --member="allUsers" \
-    --role="roles/run.invoker" \
-    --quiet >/dev/null
-  ok "invoker binding set"
+  local run_policy
+  run_policy="$(gcloud run services get-iam-policy "${SERVICE}" --region "${REGION}" --project "${PROJECT_ID}" --format=json 2>/dev/null || true)"
+  if printf '%s' "${run_policy}" | grep -q "allUsers"; then
+    info "unauthenticated proxy invocation allowed (allUsers has roles/run.invoker for Firebase Hosting rewrite)"
+  else
+    info "allowing proxy invocation (app-layer IAM allowlist enforced in firebase/auth.py)"
+    run gcloud run services add-iam-policy-binding "${SERVICE}" \
+      --region "${REGION}" \
+      --project "${PROJECT_ID}" \
+      --member="allUsers" \
+      --role="roles/run.invoker" \
+      --quiet >/dev/null
+  fi
+  for iam_user in "operator@example.com" "owner@example.com" "cloud-admin@example.com" "maintainer@example.com" "member1@example.com" "member2@example.com" "member3@example.com"; do
+    if ! printf '%s' "${run_policy}" | grep -q "user:${iam_user}"; then
+      info "granting roles/run.invoker to user:${iam_user}"
+      run gcloud run services add-iam-policy-binding "${SERVICE}" \
+        --region "${REGION}" \
+        --project "${PROJECT_ID}" \
+        --member="user:${iam_user}" \
+        --role="roles/run.invoker" \
+        --quiet >/dev/null
+    fi
+  done
+  ok "invoker bindings set (7 IAM users + Firebase Hosting proxy)"
 }
 
 # -----------------------------------------------------------------------------
@@ -574,6 +679,57 @@ deploy_hosting() {
   fi
 
   ok "found web build at ${web_build}"
+  if [[ "${DRY_RUN}" != "true" ]]; then
+    local bust_tag web_api_key
+    bust_tag="$(date -u +%Y%m%d%H%M%S)"
+    web_api_key="${BG_FIREBASE_WEB_API_KEY:-}"
+    if [[ -z "${web_api_key}" ]]; then
+      web_api_key="$(gcloud secrets versions access latest --secret=barogroove-firebase-web-api-key --project="${PROJECT_ID}" 2>/dev/null || true)"
+    fi
+    info "injecting Firebase Web SDK config and cache-busting tag (?v=${bust_tag}) into web build"
+    firebase apps:sdkconfig web --json --project "${PROJECT_ID}" 2>/dev/null | BUST_TAG="${bust_tag}" WEB_API_KEY="${web_api_key}" python3 -c '
+import json, os, re, sys, pathlib
+bust = os.environ.get("BUST_TAG", "1")
+sm_api_key = os.environ.get("WEB_API_KEY", "").strip()
+try:
+    raw = json.load(sys.stdin)
+    cfg = (raw.get("result") or {}).get("sdkConfig") or raw
+except Exception:
+    cfg = {}
+api_key = sm_api_key or cfg.get("apiKey", "")
+replacements = {
+    "REPLACE_ME_WEB_API_KEY": api_key,
+    "REPLACE_ME_WEB_APP_ID": cfg.get("appId", "1:565491848800:web:2b07f52bde4bf69ce29505"),
+    "REPLACE_ME_SENDER_ID": cfg.get("messagingSenderId", "565491848800"),
+    "REPLACE_ME_PROJECT_ID.firebaseapp.com": cfg.get("authDomain", "netdev-firebase.firebaseapp.com"),
+    "REPLACE_ME_PROJECT_ID.appspot.com": cfg.get("storageBucket", "netdev-firebase.firebasestorage.app"),
+    "REPLACE_ME_PROJECT_ID": cfg.get("projectId", "netdev-firebase"),
+}
+for rel in ("frontend/build/web/main.dart.js", "frontend/build/web/index.html"):
+    p = pathlib.Path(rel)
+    if p.is_file():
+        text = p.read_text(encoding="utf-8")
+        if rel.endswith("main.dart.js"):
+            text = re.sub(r"s=B\.c\.[a-zA-Z0-9_]+\([^?]+\?2:4", "s=4", text)
+            text = text.replace("\"http://localhost:8000\"", "window.location.origin")
+        if replacements["REPLACE_ME_WEB_API_KEY"]:
+            for k, v in replacements.items():
+                if v:
+                    text = text.replace(k, v)
+        if rel.endswith("index.html"):
+            text = re.sub(r"src=\"boot\.js(?:\?v=[^\"]*)?\"", f"src=\"boot.js?v={bust}\"", text)
+            text = re.sub(r"src=\"flutter_bootstrap\.js(?:\?v=[^\"]*)?\"", f"src=\"flutter_bootstrap.js?v={bust}\"", text)
+        p.write_text(text, encoding="utf-8")
+
+fb = pathlib.Path("frontend/build/web/flutter_bootstrap.js")
+if fb.is_file():
+    t = fb.read_text(encoding="utf-8")
+    t = re.sub(r"\"mainJsPath\":\"main\.dart\.js(?:\?v=[^\"]*)?\"", f"\"mainJsPath\":\"main.dart.js?v={bust}\"", t)
+    fb.write_text(t, encoding="utf-8")
+' || true
+    unset web_api_key
+  fi
+  ln -sfn ../frontend "${REPO_ROOT}/firebase_cfg/frontend"
   run firebase deploy \
     --only hosting,firestore:rules,firestore:indexes \
     --project "${PROJECT_ID}" \
@@ -609,8 +765,8 @@ verify() {
   info "service URL: ${url}"
   local attempt
   for attempt in 1 2 3 4 5; do
-    if curl -fsS --max-time 10 "${url}/healthz" >/dev/null 2>&1; then
-      ok "/healthz responded (attempt ${attempt})"
+    if curl -fsS --max-time 10 "${url}/api/health" >/dev/null 2>&1; then
+      ok "/api/health responded (attempt ${attempt})"
       printf '\n%s    Barogroove is live.%s\n' "${C_GREEN}${C_BOLD}" "${C_RESET}"
       info "  Cloud Run: ${url}"
       info "  Public:    https://${PUBLIC_HOST}"
@@ -620,7 +776,7 @@ verify() {
     sleep 5
   done
 
-  warn "/healthz never answered. Check the logs:"
+  warn "/api/health never answered. Check the logs:"
   warn "  gcloud run services logs read ${SERVICE} --region ${REGION} --project ${PROJECT_ID} --limit 100"
   return 1
 }
@@ -633,14 +789,42 @@ main() {
   printf '%s\n' "${C_BOLD}Barogroove deploy -- your sky has a soundtrack${C_RESET}"
 
   preflight
-  enable_apis
-  # Before anything else that costs money: an immutable, wrongly-placed
-  # Firestore is the one mistake here that cannot be undone in-place.
-  ensure_firestore_database
-  ensure_artifact_registry
-  ensure_service_account
-  ensure_secrets
+
+  if [[ "${BUILD_WEB}" == "true" ]]; then
+    step "Parallel Flutter Web Build (background)"
+    local build_api_key=""
+    build_api_key="$(gcloud secrets versions access latest --secret=barogroove-firebase-web-api-key --project="${PROJECT_ID}" 2>/dev/null || true)"
+    local flutter_bin=""
+    flutter_bin="${FLUTTER_BIN:-$(command -v flutter 2>/dev/null || echo "${HOME}/flutter/bin/flutter")}"
+    info "spawning 'flutter build web --release --no-wasm-dry-run --pwa-strategy=none' in background..."
+    (cd "${REPO_ROOT}/frontend" && "${flutter_bin}" build web --release --no-wasm-dry-run --pwa-strategy=none --dart-define="BG_FIREBASE_WEB_API_KEY=${build_api_key}" >/tmp/barogroove_flutter_build.log 2>&1) &
+    unset build_api_key
+    FLUTTER_BUILD_PID="$!"
+    info "Flutter build running concurrently (PID ${FLUTTER_BUILD_PID})"
+  fi
+
+  if [[ "${FAST_DEPLOY}" == "true" ]]; then
+    step "Fast deploy enabled (--fast): skipping API, Firestore, IAM & Secret checks"
+  else
+    enable_apis
+    ensure_firestore_database
+    ensure_artifact_registry
+    ensure_service_account
+    ensure_secrets
+  fi
+
   build_and_deploy
+
+  if [[ -n "${FLUTTER_BUILD_PID}" ]]; then
+    step "Waiting for parallel Flutter Web build to complete..."
+    if wait "${FLUTTER_BUILD_PID}"; then
+      ok "parallel Flutter Web build succeeded"
+    else
+      cat /tmp/barogroove_flutter_build.log >&2 || true
+      die "parallel Flutter Web build failed"
+    fi
+  fi
+
   deploy_hosting
   verify
 

@@ -93,121 +93,153 @@ class SkyDialComponent extends StatelessWidget {
 
     final ColorScheme colors = node.colors;
     final TextTheme text = node.text;
+    final String title = node.stringOr('title', 'SKY READING');
+    final double trendVal = dim(SkyDim.pressureTrend6h);
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(BgSpace.xl),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    node.stringOr('title', 'SKY READING'),
-                    style: text.labelSmall,
-                  ),
-                ),
-                if (stale) const _StaleBadge(),
-              ],
-            ),
-            const SizedBox(height: BgSpace.lg),
-
-            // --- HERO: the derivative -------------------------------------
-            _PressureTrendHero(
-              value: dim(SkyDim.pressureTrend6h),
-              observedAt: observedAt,
-            ),
-
-            const SizedBox(height: BgSpace.xl),
-            Divider(color: colors.outlineVariant),
-            const SizedBox(height: BgSpace.lg),
-
-            // --- SECONDARY: the two normalised deviations -----------------
-            Text('DEVIATION FROM NORMAL', style: text.labelSmall),
-            const SizedBox(height: BgSpace.md),
-            _BipolarBar(
-              label: SkyDim.pressureNormDeviation.label,
-              value: dim(SkyDim.pressureNormDeviation),
-              emphasis: 0.75,
-            ),
-            const SizedBox(height: BgSpace.md),
-            _BipolarBar(
-              label: SkyDim.tempNormDeviation.label,
-              value: dim(SkyDim.tempNormDeviation),
-              emphasis: 0.75,
-            ),
-
-            const SizedBox(height: BgSpace.xl),
-
-            // --- TERTIARY: the magnitude strip ----------------------------
-            Text('CONDITIONS', style: text.labelSmall),
-            const SizedBox(height: BgSpace.md),
-            LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                // Two columns above 520 logical pixels; one below. The strip
-                // is subordinate, so it may reflow freely.
-                final int columns = constraints.maxWidth >= 520 ? 2 : 1;
-                const List<SkyDim> magnitudes = <SkyDim>[
-                  SkyDim.sunElevation,
-                  SkyDim.goldenHourProximity,
-                  SkyDim.gustVariance,
-                  SkyDim.cloudDepth,
-                  SkyDim.precipIntensity,
-                  SkyDim.daylightDelta,
-                ];
-                final double itemWidth = columns == 1
-                    ? constraints.maxWidth
-                    : (constraints.maxWidth - BgSpace.xl) / 2;
-                return Wrap(
-                  spacing: BgSpace.xl,
-                  runSpacing: BgSpace.md,
-                  children: <Widget>[
-                    for (final SkyDim d in magnitudes)
-                      SizedBox(
-                        width: itemWidth,
-                        child: d.signed
-                            ? _BipolarBar(
-                                label: d.label,
-                                value: dim(d),
-                                emphasis: 0.45,
-                              )
-                            : _MagnitudeMeter(label: d.label, value: dim(d)),
+    return Semantics(
+      container: true,
+      label: '$title instrument',
+      value: 'Six-hour pressure trend ${_PressureTrendHero._reading(trendVal)} '
+          '(${_PressureTrendHero._signed(trendVal)} normalised)'
+          '${stale ? ", stale observation" : ""}',
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(BgSpace.xl),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        style: text.labelSmall,
                       ),
-                  ],
-                );
-              },
-            ),
-
-            if (notes.isNotEmpty) ...<Widget>[
+                    ),
+                  ),
+                  if (stale) const _StaleBadge(),
+                ],
+              ),
               const SizedBox(height: BgSpace.lg),
+
+              // --- HERO: the derivative -------------------------------------
+              _PressureTrendHero(
+                value: trendVal,
+                observedAt: observedAt,
+              ),
+
+              const SizedBox(height: BgSpace.xl),
               Divider(color: colors.outlineVariant),
+              const SizedBox(height: BgSpace.lg),
+
+              // --- SECONDARY: the two normalised deviations -----------------
+              Text('DEVIATION FROM NORMAL', style: text.labelSmall),
               const SizedBox(height: BgSpace.md),
-              for (final String note in notes)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: BgSpace.xs),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Padding(
-                        padding: const EdgeInsets.only(top: 5, right: BgSpace.sm),
-                        child: Container(
-                          width: 3,
-                          height: 3,
-                          decoration: BoxDecoration(
-                            color: colors.onSurfaceVariant,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ),
-                      Expanded(child: Text(note, style: text.bodySmall)),
-                    ],
-                  ),
+              RepaintBoundary(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    _BipolarBar(
+                      label: SkyDim.pressureNormDeviation.label,
+                      value: dim(SkyDim.pressureNormDeviation),
+                      unit: SkyDim.pressureNormDeviation.unit,
+                      emphasis: 0.75,
+                    ),
+                    const SizedBox(height: BgSpace.md),
+                    _BipolarBar(
+                      label: SkyDim.tempNormDeviation.label,
+                      value: dim(SkyDim.tempNormDeviation),
+                      unit: SkyDim.tempNormDeviation.unit,
+                      emphasis: 0.75,
+                    ),
+                  ],
                 ),
+              ),
+
+              const SizedBox(height: BgSpace.xl),
+
+              // --- TERTIARY: the magnitude strip ----------------------------
+              Text('CONDITIONS', style: text.labelSmall),
+              const SizedBox(height: BgSpace.md),
+              RepaintBoundary(
+                child: LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints constraints) {
+                    // Two columns above 520 logical pixels; one below. The strip
+                    // is subordinate, so it may reflow freely.
+                    final int columns = constraints.maxWidth >= 520 ? 2 : 1;
+                    const List<SkyDim> magnitudes = <SkyDim>[
+                      SkyDim.sunElevation,
+                      SkyDim.goldenHourProximity,
+                      SkyDim.gustVariance,
+                      SkyDim.cloudDepth,
+                      SkyDim.precipIntensity,
+                      SkyDim.daylightDelta,
+                    ];
+                    final double itemWidth = columns == 1
+                        ? constraints.maxWidth
+                        : (constraints.maxWidth - BgSpace.xl) / 2;
+                    return Wrap(
+                      spacing: BgSpace.xl,
+                      runSpacing: BgSpace.md,
+                      children: <Widget>[
+                        for (final SkyDim d in magnitudes)
+                          SizedBox(
+                            width: itemWidth,
+                            child: d.signed
+                                ? _BipolarBar(
+                                    label: d.label,
+                                    value: dim(d),
+                                    unit: d.unit,
+                                    emphasis: 0.45,
+                                  )
+                                : _MagnitudeMeter(
+                                    label: d.label,
+                                    value: dim(d),
+                                  ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+
+              if (notes.isNotEmpty) ...<Widget>[
+                const SizedBox(height: BgSpace.lg),
+                Divider(color: colors.outlineVariant),
+                const SizedBox(height: BgSpace.md),
+                for (final String note in notes)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: BgSpace.xs),
+                    child: Semantics(
+                      label: 'Sky observation note: $note',
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(
+                                top: 5, right: BgSpace.sm),
+                            child: Container(
+                              width: 3,
+                              height: 3,
+                              decoration: BoxDecoration(
+                                color: colors.onSurfaceVariant,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
+                          Expanded(child: Text(note, style: text.bodySmall)),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -237,70 +269,94 @@ class _PressureTrendHero extends StatelessWidget {
     final TextTheme text = Theme.of(context).textTheme;
     final Color tone = _toneFor(value, colors);
 
+    final bool narrow = MediaQuery.sizeOf(context).width < 460;
+    final double dialSize = narrow ? 108 : 132;
+    final String reading = _reading(value);
+    final String signedValue = _signed(value);
+    final String gloss = _gloss(value);
+
     return Semantics(
-      label: 'Six hour pressure trend, ${_reading(value)}, '
-          '${value.toStringAsFixed(2)} normalised',
+      container: true,
+      label: 'Six hour barometric pressure trend',
+      value: '$reading, $signedValue normalised'
+          '${observedAt != null ? ", observed $observedAt" : ""}',
+      hint: gloss,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: <Widget>[
-          SizedBox(
-            width: 132,
-            height: 132,
-            child: CustomPaint(
-              painter: _TrendArcPainter(
-                value: value,
-                track: colors.outlineVariant,
-                tone: tone,
-              ),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      value.abs() < 0.05
-                          ? Icons.remove
-                          : value < 0
-                              ? Icons.south_east
-                              : Icons.north_east,
-                      size: 20,
-                      color: tone,
+          RepaintBoundary(
+            child: Semantics(
+              label: 'Pressure trend gauge arc',
+              value: '$reading ($signedValue)',
+              excludeSemantics: true,
+              child: Tooltip(
+                message: '6h barometric derivative: $reading ($signedValue)',
+                child: SizedBox(
+                  width: dialSize,
+                  height: dialSize,
+                  child: CustomPaint(
+                    isComplex: true,
+                    painter: _TrendArcPainter(
+                      value: value,
+                      track: colors.outlineVariant,
+                      tone: tone,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _signed(value),
-                      style: text.headlineMedium?.copyWith(
-                        color: tone,
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            value.abs() < 0.05
+                                ? Icons.remove
+                                : value < 0
+                                    ? Icons.south_east
+                                    : Icons.north_east,
+                            size: narrow ? 18 : 20,
+                            color: tone,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            signedValue,
+                            style:
+                                (narrow ? text.titleLarge : text.headlineMedium)
+                                    ?.copyWith(
+                              color: tone,
+                              fontFeatures: const <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
             ),
           ),
-          const SizedBox(width: BgSpace.xl),
+          SizedBox(width: narrow ? BgSpace.md : BgSpace.xl),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text('PRESSURE TREND · 6 H', style: text.labelSmall),
-                const SizedBox(height: BgSpace.xs),
-                Text(_reading(value), style: text.headlineSmall),
-                const SizedBox(height: BgSpace.sm),
-                Text(
-                  _gloss(value),
-                  style: text.bodyMedium?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-                if (observedAt != null) ...<Widget>[
+            child: ExcludeSemantics(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('PRESSURE TREND · 6 H', style: text.labelSmall),
+                  const SizedBox(height: BgSpace.xs),
+                  Text(reading, style: text.headlineSmall),
                   const SizedBox(height: BgSpace.sm),
-                  Text('Observed $observedAt', style: text.bodySmall),
+                  Text(
+                    gloss,
+                    style: text.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  if (observedAt != null) ...<Widget>[
+                    const SizedBox(height: BgSpace.sm),
+                    Text('Observed $observedAt', style: text.bodySmall),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ],
@@ -381,8 +437,11 @@ class _TrendArcPainter extends CustomPainter {
     final Offset centre = arcRect.center;
     final double r = arcRect.width / 2;
     canvas.drawLine(
-      centre + Offset(math.cos(mid) * (r - stroke), math.sin(mid) * (r - stroke)),
-      centre + Offset(math.cos(mid) * (r + stroke / 2), math.sin(mid) * (r + stroke / 2)),
+      centre +
+          Offset(math.cos(mid) * (r - stroke), math.sin(mid) * (r - stroke)),
+      centre +
+          Offset(
+              math.cos(mid) * (r + stroke / 2), math.sin(mid) * (r + stroke / 2)),
       tickPaint,
     );
 
@@ -418,10 +477,12 @@ class _BipolarBar extends StatelessWidget {
     required this.label,
     required this.value,
     required this.emphasis,
+    this.unit = '',
   });
 
   final String label;
   final double value;
+  final String unit;
 
   /// 0..1 — scales the bar height so the visual hierarchy stays explicit.
   final double emphasis;
@@ -436,68 +497,82 @@ class _BipolarBar extends StatelessWidget {
         : value < 0
             ? colors.primary
             : BgPalette.gold600;
+    final String formatted = value == 0
+        ? '0.00'
+        : '${value > 0 ? '+' : '−'}${value.abs().toStringAsFixed(2)}';
+    final String directionDesc = value.abs() < 0.05
+        ? 'near normal'
+        : value < 0
+            ? 'below normal'
+            : 'above normal';
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(child: Text(label, style: text.bodySmall)),
-            Text(
-              value == 0
-                  ? '0.00'
-                  : '${value > 0 ? '+' : '−'}${value.abs().toStringAsFixed(2)}',
-              style: text.bodySmall?.copyWith(
-                color: colors.onSurface,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+    return Semantics(
+      container: true,
+      label: label,
+      value: '$formatted${unit.isNotEmpty ? " $unit" : ""} ($directionDesc)',
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(child: Text(label, style: text.bodySmall)),
+              Text(
+                formatted,
+                style: text.bodySmall?.copyWith(
+                  color: colors.onSurface,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: BgSpace.xs),
-        LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints c) {
-            final double half = c.maxWidth / 2;
-            final double extent = half * value.abs().clamp(0.0, 1.0);
-            return SizedBox(
-              height: height,
-              width: c.maxWidth,
-              child: Stack(
-                children: <Widget>[
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: colors.surfaceContainer,
-                        borderRadius: BorderRadius.circular(height / 2),
+            ],
+          ),
+          const SizedBox(height: BgSpace.xs),
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints c) {
+              final double half = c.maxWidth / 2;
+              final double extent = half * value.abs().clamp(0.0, 1.0);
+              return SizedBox(
+                height: height,
+                width: c.maxWidth,
+                child: Stack(
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainer,
+                          borderRadius: BorderRadius.circular(height / 2),
+                        ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: value < 0 ? half - extent : half,
-                    width: math.max(extent, value.abs() < 0.005 ? 0 : 2),
-                    top: 0,
-                    bottom: 0,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: tone,
-                        borderRadius: BorderRadius.circular(height / 2),
+                    Positioned(
+                      left: value < 0 ? half - extent : half,
+                      width: math.max(extent, value.abs() < 0.005 ? 0 : 2),
+                      top: 0,
+                      bottom: 0,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: tone,
+                          borderRadius: BorderRadius.circular(height / 2),
+                        ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: half - 0.5,
-                    top: -1,
-                    bottom: -1,
-                    width: 1,
-                    child: ColoredBox(color: colors.outline),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
-      ],
+                    Positioned(
+                      left: half - 0.5,
+                      top: -1,
+                      bottom: -1,
+                      width: 1,
+                      child: ColoredBox(color: colors.outline),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 }
@@ -513,9 +588,13 @@ class _MagnitudeMeter extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
+    final int pct = (value.clamp(0.0, 1.0) * 100).round();
 
     return Semantics(
-      label: '$label ${(value * 100).round()} percent',
+      container: true,
+      label: label,
+      value: '$pct percent',
+      excludeSemantics: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -524,7 +603,7 @@ class _MagnitudeMeter extends StatelessWidget {
             children: <Widget>[
               Expanded(child: Text(label, style: text.bodySmall)),
               Text(
-                '${(value * 100).round()}',
+                '$pct',
                 style: text.bodySmall?.copyWith(
                   fontFeatures: const <FontFeature>[
                     FontFeature.tabularFigures(),
@@ -540,7 +619,8 @@ class _MagnitudeMeter extends StatelessWidget {
               value: value.clamp(0.0, 1.0),
               minHeight: 5,
               backgroundColor: colors.surfaceContainer,
-              valueColor: const AlwaysStoppedAnimation<Color>(BgPalette.slate500),
+              valueColor:
+                  const AlwaysStoppedAnimation<Color>(BgPalette.slate500),
             ),
           ),
         ],
@@ -556,29 +636,35 @@ class _StaleBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: 'The upstream observation is older than the freshness window. '
-          'The forge still runs, but the reading may not match your window.',
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: BgSpace.sm, vertical: 3),
-        decoration: BoxDecoration(
-          color: BgPalette.gold50,
-          borderRadius: BgSpace.brSm,
-          border: Border.all(color: BgPalette.gold300),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const Icon(Icons.schedule, size: 13, color: BgPalette.gold600),
-            const SizedBox(width: 4),
-            Text(
-              'STALE',
-              style: Theme.of(context)
-                  .textTheme
-                  .labelSmall
-                  ?.copyWith(color: BgPalette.gold600),
-            ),
-          ],
+    return Semantics(
+      container: true,
+      label: 'Stale weather observation warning',
+      hint: 'The upstream observation is older than the freshness window.',
+      child: Tooltip(
+        message: 'The upstream observation is older than the freshness window. '
+            'The forge still runs, but the reading may not match your window.',
+        child: Container(
+          padding:
+              const EdgeInsets.symmetric(horizontal: BgSpace.sm, vertical: 3),
+          decoration: BoxDecoration(
+            color: BgPalette.gold50,
+            borderRadius: BgSpace.brSm,
+            border: Border.all(color: BgPalette.gold300),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const Icon(Icons.schedule, size: 13, color: BgPalette.gold600),
+              const SizedBox(width: 4),
+              Text(
+                'STALE',
+                style: Theme.of(context)
+                    .textTheme
+                    .labelSmall
+                    ?.copyWith(color: BgPalette.gold600),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -19,6 +19,13 @@ import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
 import 'actions.dart';
+import 'components/almanac_timeline.dart';
+import 'components/genre_corridor.dart';
+import 'components/rationale_card.dart';
+import 'components/sky_dial.dart';
+import 'components/telemetry_inspector.dart';
+import 'components/theme_chips.dart';
+import 'components/track_list.dart';
 import 'data_model.dart';
 import 'messages.dart';
 
@@ -330,12 +337,34 @@ class A2uiPlaceholder extends StatelessWidget {
         severity: A2uiPlaceholderSeverity.error,
       );
 
+  /// Debug/test-only observation point for every degradation.
+  ///
+  /// The placeholder is deliberately non-fatal: a grey note beats a white
+  /// screen for a user. But "non-fatal" had become "silent", and three
+  /// separate binding regressions reached production as screenshots because
+  /// nothing in CI could see this widget being built. This hook is how a test
+  /// sees it.
+  ///
+  /// It fires from inside an [assert], so it is compiled out of release
+  /// entirely and cannot change what a user gets. Do NOT promote it to a
+  /// throw: a hard failure in front of a user is strictly worse than a note
+  /// that names the problem.
+  ///
+  /// See `frontend/test/a2ui_surface_contract_test.dart`, which registers it
+  /// and fails the build if any real surface payload trips it.
+  static void Function(A2uiPlaceholder placeholder)? debugOnDegrade;
+
   final String title;
   final String detail;
   final A2uiPlaceholderSeverity severity;
 
   @override
   Widget build(BuildContext context) {
+    assert(() {
+      debugOnDegrade?.call(this);
+      return true;
+    }());
+
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
     final Color tone = switch (severity) {
@@ -438,15 +467,43 @@ Map<String, A2uiComponentBuilder> basicComponents() =>
         );
         return content.isEmpty ? const SizedBox.shrink() : child;
       },
-      'Column': (A2uiNode n) => Column(
-            crossAxisAlignment: _crossAxis(n.component.constString('align')),
-            mainAxisSize: MainAxisSize.min,
-            children: _spaced(
+      'Column': (A2uiNode n) {
+        final String? heading = n.string('heading');
+        final String? subheading = n.string('subheading');
+        final double gap = switch (n.component.constString('gap')) {
+          'section' || 'xl' => BgSpace.xl,
+          'lg' => BgSpace.lg,
+          'sm' => BgSpace.sm,
+          _ => n.numberOr('gap', BgSpace.md),
+        };
+        return Column(
+          crossAxisAlignment: _crossAxis(n.component.constString('align')),
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (heading != null && heading.isNotEmpty) ...<Widget>[
+              Text(
+                heading,
+                style: n.text.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              if (subheading != null && subheading.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 4),
+                Text(
+                  subheading,
+                  style: n.text.bodyMedium?.copyWith(
+                    color: n.colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              const SizedBox(height: BgSpace.md),
+            ],
+            ..._spaced(
               n.childrenOf(),
-              n.numberOr('gap', BgSpace.md),
+              gap,
               Axis.vertical,
             ),
-          ),
+          ],
+        );
+      },
       'Row': (A2uiNode n) => Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             mainAxisAlignment: _mainAxis(n.component.constString('justify')),
@@ -568,3 +625,18 @@ List<Widget> _spaced(List<Widget> children, double gap, Axis axis) {
   }
   return out;
 }
+
+/// The full BAROGROOVE catalog: A2UI primitives plus the domain components
+/// declared by the Python side, including live AI Telemetry Inspector nodes.
+A2uiCatalog buildBarogrooveCatalog() =>
+    A2uiCatalog(basicComponents()).merge(<String, A2uiComponentBuilder>{
+      'SkyDial': (A2uiNode n) => SkyDialComponent(node: n),
+      'ThemeChips': (A2uiNode n) => ThemeChipsComponent(node: n),
+      'GenreCorridor': (A2uiNode n) => GenreCorridorComponent(node: n),
+      'TrackList': (A2uiNode n) => TrackListComponent(node: n),
+      'RationaleCard': (A2uiNode n) => RationaleCardComponent(node: n),
+      'AlmanacTimeline': (A2uiNode n) => AlmanacTimelineComponent(node: n),
+      'TelemetryInspector': (A2uiNode n) => TelemetryInspectorA2uiWidget(node: n),
+      'TelemetryEntry': (A2uiNode n) => TelemetryEntryA2uiWidget(node: n),
+    });
+

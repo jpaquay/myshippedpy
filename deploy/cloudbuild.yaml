@@ -22,6 +22,7 @@ substitutions:
   # cloudrun.yaml -- the project ID does not work there. Find it with:
   #   gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)'
   _PROJECT_NUMBER: "PROJECT_NUMBER"
+  _TAG: "v1"
 
 options:
   logging: CLOUD_LOGGING_ONLY
@@ -33,7 +34,7 @@ options:
 timeout: 1200s
 
 images:
-  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}"
+  - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${_TAG}"
   - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:latest"
 
 steps:
@@ -57,10 +58,12 @@ steps:
   - id: build
     name: gcr.io/cloud-builders/docker
     waitFor: ["pull-cache"]
+    env:
+      - "DOCKER_BUILDKIT=1"
     args:
       - build
       - --tag
-      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}"
+      - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${_TAG}"
       - --tag
       - "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:latest"
       - --cache-from
@@ -68,8 +71,8 @@ steps:
       - --build-arg
       - "BUILDKIT_INLINE_CACHE=1"
       - --file
-      - backend/Dockerfile
-      - backend
+      - Dockerfile
+      - .
 
   # ---------------------------------------------------------------------
   # 2. Smoke test the image before it reaches a registry anybody deploys from.
@@ -89,12 +92,14 @@ steps:
         set -euo pipefail
         docker run --rm \
           --env BG_ENVIRONMENT=local \
-          "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}" \
+          --env PYTHONPATH=/app \
+          "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${_TAG}" \
           python -c "
-        import app.main  # noqa: F401
-        from app.firebase import auth, firestore, tokens  # noqa: F401
-        from app.almanac import firestore_store  # noqa: F401
-        from app.routes import almanac  # noqa: F401
+        import app
+        assert getattr(app.app.state, 'missing_routers', []) == [], f'missing routers: {app.app.state.missing_routers}'
+        from backend.app.firebase import auth, firestore, tokens
+        from backend.app.almanac import firestore_store
+        from backend.app.routes import almanac
         print('import smoke test passed')
         "
 
@@ -109,7 +114,7 @@ steps:
       - -c
       - |
         set -euo pipefail
-        docker push "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}"
+        docker push "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${_TAG}"
         docker push "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:latest"
 
   # ---------------------------------------------------------------------
@@ -133,7 +138,7 @@ steps:
         if [[ "$$PROJECT_NUMBER" == "PROJECT_NUMBER" ]]; then
           PROJECT_NUMBER="$$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
         fi
-        IMAGE="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}"
+        IMAGE="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${_TAG}"
         sed \
           -e "s|__IMAGE_URL__|$${IMAGE}|g" \
           -e "s|__PROJECT_NUMBER__|$${PROJECT_NUMBER}|g" \
@@ -161,7 +166,26 @@ steps:
       - "${PROJECT_ID}"
 
   # ---------------------------------------------------------------------
-  # 6. Verify the new revision actually serves.
+  # 6. Allow public invocation (auth is enforced at application layer).
+  # ---------------------------------------------------------------------
+  - id: allow-invoker
+    name: gcr.io/cloud-builders/gcloud
+    waitFor: ["deploy"]
+    args:
+      - run
+      - services
+      - add-iam-policy-binding
+      - "${_SERVICE}"
+      - --region
+      - "${_REGION}"
+      - --project
+      - "${PROJECT_ID}"
+      - --member=allUsers
+      - --role=roles/run.invoker
+      - --quiet
+
+  # ---------------------------------------------------------------------
+  # 7. Verify the new revision actually serves.
   #
   # A green deploy is not a working deploy. Hit /healthz through the public
   # URL and fail the build if it does not answer -- better a red pipeline than
@@ -169,7 +193,7 @@ steps:
   # ---------------------------------------------------------------------
   - id: verify
     name: gcr.io/cloud-builders/gcloud
-    waitFor: ["deploy"]
+    waitFor: ["allow-invoker"]
     entrypoint: bash
     args:
       - -c
@@ -178,14 +202,14 @@ steps:
         URL="$$(gcloud run services describe "${_SERVICE}" \
           --region "${_REGION}" --project "${PROJECT_ID}" \
           --format='value(status.url)')"
-        echo "probing $${URL}/healthz"
-        for attempt in 1 2 3 4 5; do
-          if curl -fsS --max-time 10 "$${URL}/healthz" >/dev/null; then
-            echo "healthz OK on attempt $${attempt}"
+        echo "probing $${URL}/api/health"
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+          if curl -fsS --max-time 10 "$${URL}/api/health" >/dev/null; then
+            echo "health OK on attempt $${attempt}"
             exit 0
           fi
           echo "attempt $${attempt} failed; retrying in 5s"
           sleep 5
         done
-        echo "ERROR: /healthz never answered. The revision is live but not healthy."
+        echo "ERROR: /api/health never answered. The revision is live but not healthy."
         exit 1

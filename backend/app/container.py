@@ -60,12 +60,11 @@ class Container:
                 from .sky.fixtures import FixtureWeatherSource
 
                 return FixtureWeatherSource()
+            from .sky.google_weather import GoogleWeatherSource
             from .sky.open_meteo import OpenMeteoSource
 
-            # Keyword-only: passing settings positionally raises, and because
-            # this factory is wrapped in a try/except that would have silently
-            # demoted every production deploy to fixture weather.
-            return OpenMeteoSource(settings=self.settings)
+            om = OpenMeteoSource(settings=self.settings)
+            return GoogleWeatherSource(settings=self.settings, fallback=om)
 
         def stub() -> WeatherSource:
             from .sky.fixtures import FixtureWeatherSource
@@ -79,10 +78,12 @@ class Container:
     def oracle(self) -> AcousticOracle:
         def real() -> AcousticOracle:
             if not self.settings.has_lastfm:
-                raise RuntimeError("no Last.fm API key — theme-only mode")
+                from .lastfm.offline import OfflineOracle
+
+                return OfflineOracle()
             from .lastfm.oracle import LastfmOracle
 
-            return LastfmOracle(self.settings)
+            return LastfmOracle(settings=self.settings)
 
         def stub() -> AcousticOracle:
             from .lastfm.offline import OfflineOracle
@@ -101,9 +102,10 @@ class Container:
 
             out: list[PlaylistSink] = []
             if self.settings.has_spotify:
+                from .routes.pairing import get_token_vault
                 from .sinks.spotify import SpotifySink
 
-                out.append(SpotifySink(self.settings))
+                out.append(SpotifySink(settings=self.settings, vault=get_token_vault()))
             out.append(M3USink())
             return out
 
@@ -146,6 +148,28 @@ class Container:
             )
         return self._cache["forge"]
 
+    # -- forge jobs ---------------------------------------------------------
+
+    def forge_jobs(self) -> Any:
+        """The in-process registry of background forge runs.
+
+        A process singleton rather than a per-container object: the jobs are
+        tied to the event loop, not to the service graph, and resetting the
+        container between tests must not orphan a running task.
+        """
+        from .forge.jobs import get_forge_jobs
+
+        return get_forge_jobs()
+
+    # -- telemetry ----------------------------------------------------------
+
+    def telemetry(self) -> Any:
+        from .telemetry.store import get_telemetry_store
+
+        if "telemetry" not in self._cache:
+            self._cache["telemetry"] = get_telemetry_store(self.settings)
+        return self._cache["telemetry"]
+
 
 _CONTAINER: Container | None = None
 
@@ -161,3 +185,15 @@ def reset_container() -> None:
     """Tests call this between cases."""
     global _CONTAINER
     _CONTAINER = None
+    try:
+        from .telemetry.store import reset_telemetry_store
+
+        reset_telemetry_store()
+    except Exception:
+        pass
+    try:
+        from .forge.jobs import reset_forge_jobs
+
+        reset_forge_jobs()
+    except Exception:
+        pass

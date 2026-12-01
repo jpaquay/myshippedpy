@@ -129,7 +129,7 @@ jobs:
           # `sdk: ^3.6.0` but actually needs the `isA` js_interop extension
           # that only exists in much newer Dart, so an older SDK fails to
           # compile with a misleading error. Bump deliberately.
-          flutter-version: 3.47.3
+          channel: 'stable'
           channel: stable
           cache: true
 

@@ -51,6 +51,7 @@ from ..contracts import (
     Rationale,
     SkyVector,
     Theme,
+    resolve_theme_id,
 )
 from .catalog import (
     ARC_ROLES,
@@ -58,8 +59,10 @@ from .catalog import (
     FN_EXPLAIN_DIMENSION,
     FN_FORGE,
     FN_OPEN_ALMANAC_ENTRY,
+    FN_OPEN_TELEMETRY_TRACE,
     FN_OPEN_TRACK,
     FN_REFRESH_SKY,
+    FN_REFRESH_TELEMETRY,
     FN_RETRY,
     FN_SELECT_GENRE,
     FN_SELECT_THEME,
@@ -71,7 +74,7 @@ from .catalog import (
     SKY_DIM_UNITS,
     SKY_DIM_WEIGHTS,
 )
-from .palette import THEME_PALETTES, surface_properties_for
+from .palette import THEME_PALETTES, icon_for, surface_properties_for
 from .protocol import (
     Action,
     AgentFunctionResponse,
@@ -92,6 +95,7 @@ __all__ = [
     "build_playlist_surface",
     "build_rationale_surface",
     "build_almanac_surface",
+    "build_telemetry_surface",
     "build_error_surface",
     "patch_selection",
     "patch_track_feedback",
@@ -109,6 +113,7 @@ SURFACE_KINDS: Final[tuple[str, ...]] = (
     "playlist",
     "rationale",
     "almanac",
+    "telemetry",
     "error",
 )
 
@@ -174,16 +179,36 @@ ROLE_LABELS: Final[dict[str, str]] = {
     "body": "Body",
 }
 
+#: The badge a past forge wears in the almanac, keyed by CANONICAL theme id.
+#:
+#: This table was missed by the 2026-09 theme-id reconciliation that fixed
+#: ``palette.THEME_PALETTES`` immediately below it. It carried five retired
+#: design-time names (``high_pressure_blue``, ``gale_warning``,
+#: ``blanket_grey``, ``heat_shimmer``, ``long_dusk``) *instead of* their
+#: canonical successors, not alongside them -- so ``storm_front``,
+#: ``nordic_fog``, ``heatwave_cruise``, ``blue_hour`` and ``sirocco`` had no
+#: badge at all and every live forge in those themes fell through to the
+#: generic "a past forge". A stale table, then, not alias handling.
+#:
+#: Alias handling is what ``_almanac_badge`` does below: a stored entry from
+#: before the rename still finds its badge via ``resolve_theme_id``.
+#: ``high_pressure_blue`` is retired with no successor, so it resolves to
+#: nothing and gets the generic badge -- which is the honest answer.
 ALMANAC_BADGES: Final[dict[str, str]] = {
     "petrichor": "your rain sound",
-    "first_frost": "your first-frost record",
-    "high_pressure_blue": "your clear-sky record",
-    "gale_warning": "your storm record",
     "golden_hour": "your golden-hour record",
-    "blanket_grey": "your overcast record",
-    "heat_shimmer": "your heatwave record",
-    "long_dusk": "your long-dusk record",
+    "nordic_fog": "your overcast record",
+    "storm_front": "your storm record",
+    "heatwave_cruise": "your heatwave record",
+    "blue_hour": "your long-dusk record",
+    "first_frost": "your first-frost record",
+    "sirocco": "your sirocco record",
 }
+
+
+def _almanac_badge(theme_id: str) -> str:
+    """Badge for ``theme_id``, translating a retired spelling on the way in."""
+    return ALMANAC_BADGES.get(resolve_theme_id(theme_id) or "", "a past forge")
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -520,14 +545,36 @@ def build_themes_surface(
         # The Theme's own palette wins where it has one; the house palette fills
         # the gaps so a chip can never render with an undefined colour.
         swatch = {**palette, **(theme.palette or {})}
+        accent = swatch.get("accent", "#0369A1")
+        soft = swatch.get("accentSoft", "#E0F2FE")
+        chip_ink = swatch.get("accentInk", "#0C4A6E")
         theme_items.append(
             {
+                # ``themeId`` is what the ThemeChip template binds; ``id`` is what
+                # a renderer that draws the whole list from data binds. Both are
+                # the same string -- see the ThemeChips note below for why the
+                # item carries both spellings.
                 "themeId": theme.id,
+                "id": theme.id,
                 "name": theme.name,
                 "tagline": theme.tagline,
-                "swatchAccent": swatch.get("accent", "#0369A1"),
-                "swatchSoft": swatch.get("accentSoft", "#E0F2FE"),
-                "swatchInk": swatch.get("accentInk", "#0C4A6E"),
+                "swatchAccent": accent,
+                "swatchSoft": soft,
+                "swatchInk": chip_ink,
+                #: The glyph, as a semantic token from ``palette.THEME_ICONS``.
+                #: It rides here beside the tint and for the same reason: icon
+                #: identity is presentation vocabulary the backend owns.  The
+                #: renderer resolves token -> IconData through a const map; it
+                #: must never go back to guessing from the id.
+                "icon": icon_for(theme.id),
+                #: The same three colours as a map, because a list-rendering
+                #: chip reads a palette rather than three flat swatch keys.
+                "palette": {
+                    "accent": accent,
+                    "primary": accent,
+                    "base": soft,
+                    "ink": chip_ink,
+                },
                 "selected": theme.id == selected_theme,
             }
         )
@@ -568,6 +615,37 @@ def build_themes_surface(
                 "helpText": bind("/themes/helpText"),
                 "selectedThemeId": bind("/themes/selectedThemeId"),
                 "chips": ChildTemplate(component_id="themeChip", data_binding="/themes/items"),
+                # A ThemeChips renderer comes in two kinds and this node has to
+                # feed both, because the surface JSON is published to both.
+                #
+                # A generic A2UI renderer expands ``chips`` -- one ThemeChip
+                # prototype, rebased per row. A renderer that ships ThemeChips as
+                # a single self-drawing widget (the Flutter catalog does: it has
+                # no ThemeChip builder at all) never looks at the template and
+                # binds the ARRAY instead, under ``items``, with ``selected`` and
+                # ``title`` beside it and one node-level ``action`` it fires with
+                # the tapped row's id.
+                #
+                # Emitting only the template is what produced "themeChips: no
+                # themes bound to items": the chips were described, correctly,
+                # in a form that renderer cannot bind. The REST router used to
+                # paper over it by rewriting the node on its way to Flutter,
+                # which left every other consumer of this exact surface (the MCP
+                # stream, frontend/a2ui/catalog.json) still broken. The
+                # description belongs here, once, for everyone.
+                "items": bind("/themes/items"),
+                "selected": bind("/themes/selectedThemeId"),
+                "title": bind("/themes/label"),
+                # One action for the whole list: the renderer resolves it with
+                # the tapped row's id. The context still declares ``themeId``
+                # -- every emitted action must carry the keys its signature
+                # requires -- and defaults to the current selection, so firing
+                # it unresolved re-selects today's theme rather than failing.
+                "action": Action(
+                    action=FN_SELECT_THEME,
+                    context={"themeId": bind("/themes/selectedThemeId")},
+                    send_data_model=False,
+                ),
             },
         ),
         Component(
@@ -578,6 +656,7 @@ def build_themes_surface(
                 "themeId": bind("/themeId"),
                 "name": bind("/name"),
                 "tagline": bind("/tagline"),
+                "icon": bind("/icon"),
                 "swatchAccent": bind("/swatchAccent"),
                 "swatchSoft": bind("/swatchSoft"),
                 "swatchInk": bind("/swatchInk"),
@@ -602,6 +681,25 @@ def build_themes_surface(
                 "width": bind("/genres/width"),
                 "widthLabel": bind("/genres/widthLabel"),
                 "options": ChildTemplate(component_id="genreOption", data_binding="/genres/items"),
+                # THE ARRAY, BOUND DIRECTLY. Same reasoning as ThemeChips above:
+                # a renderer that ships GenreCorridor as one self-drawing widget
+                # has no GenreOption builder, never expands `options`, and reads
+                # the corridors out of `items`. Describing them only as a
+                # template was correct A2UI and still produced
+                # `Missing data: "genreCorridor": no corridors bound to "items"`.
+                #
+                # The REST adapter used to inject this on its way to Flutter,
+                # which is why the app looked fine while the MCP stream and the
+                # published contract stayed broken. It belongs here, where every
+                # consumer of the surface sees it.
+                "items": bind("/genres/items"),
+                "selected": bind("/genres/selectedGenreId"),
+                "title": bind("/genres/label"),
+                "action": Action(
+                    action=FN_SELECT_GENRE,
+                    context={"genreId": bind("/genres/selectedGenreId")},
+                    send_data_model=False,
+                ),
                 "onWidthChange": Action(
                     action=FN_SET_CORRIDOR_WIDTH,
                     context={
@@ -771,6 +869,10 @@ def build_playlist_surface(
                 "arcLegend": bind("/playlist/arcLegend"),
                 "showWhy": bind("/playlist/showWhy"),
                 "rows": ChildTemplate(component_id="trackRow", data_binding="/playlist/tracks"),
+                # THE ARRAY, BOUND DIRECTLY. See the ThemeChips note in
+                # build_themes_surface: a renderer with no TrackRow builder
+                # never expands `rows` and reads the tracks out of `items`.
+                "items": bind("/playlist/tracks"),
             },
         ),
         Component(
@@ -882,13 +984,16 @@ def build_almanac_surface(
 
     items: list[dict[str, Any]] = []
     for entry in entries:
-        palette = THEME_PALETTES.get(entry.theme_id, {})
+        # A stored entry may carry a retired spelling; translate before the
+        # lookups so history renders with its theme's tint and badge.
+        canonical_theme = resolve_theme_id(entry.theme_id) or entry.theme_id
+        palette = THEME_PALETTES.get(canonical_theme, {})
         items.append(
             {
                 "playlistId": entry.id,
                 "title": entry.title,
                 "subtitle": entry.subtitle,
-                "badge": ALMANAC_BADGES.get(entry.theme_id, "a past forge"),
+                "badge": _almanac_badge(entry.theme_id),
                 "createdAt": _iso(entry.created_at),
                 "createdLabel": _human_date(entry.created_at),
                 "themeId": entry.theme_id,
@@ -913,6 +1018,24 @@ def build_almanac_surface(
                 "entryCount": bind("/almanac/entryCount"),
                 "entries": ChildTemplate(
                     component_id="almanacEntry", data_binding="/almanac/entries"
+                ),
+                # THE ARRAY, BOUND DIRECTLY. See the ThemeChips note in
+                # build_themes_surface. This one degraded even more quietly
+                # than the others: with no AlmanacEntry builder the template
+                # resolves to a non-list, the widget reads zero entries and
+                # draws its *empty state* -- so a full almanac rendered as
+                # "no forges yet". A lie is worse than a placeholder.
+                "items": bind("/almanac/entries"),
+                "retrospective": bind("/almanac/subtitle"),
+                # The node-level action a self-drawing timeline fires. The
+                # widget overrides playlistId with the tapped entry's own id;
+                # the pointer here is the declared default, because the
+                # function requires the key and a component must promise to
+                # send everything its function requires.
+                "action": Action(
+                    action=FN_OPEN_ALMANAC_ENTRY,
+                    context={"playlistId": bind("/almanac/selectedPlaylistId")},
+                    send_data_model=False,
                 ),
             },
         ),
@@ -948,7 +1071,122 @@ def build_almanac_surface(
             "groupBy": "season",
             "emptyMessage": "No forges yet. Read the sky and make the first one.",
             "entryCount": len(items),
+            #: The declared default for the node-level open action. The widget
+            #: sends the tapped entry's own id; this is what the pointer in the
+            #: action context resolves to before anything is tapped.
+            "selectedPlaylistId": "",
             "entries": items,
+        }
+    }
+    return _assemble(sid, components, data)
+
+
+# --------------------------------------------------------------------------- #
+# 5b. Telemetry -- AI Observability Inspector
+# --------------------------------------------------------------------------- #
+
+
+def build_telemetry_surface(
+    trajectories: Sequence[Any] | None = None,
+    summary: Any | None = None,
+    *,
+    surface_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """The AI Observability Telemetry Inspector surface."""
+    sid = surface_id or new_surface_id("telemetry")
+
+    if trajectories is None or summary is None:
+        try:
+            from ..telemetry.store import get_telemetry_store
+
+            store = get_telemetry_store()
+            if trajectories is None:
+                trajectories, _ = store.list_trajectories(limit=30)
+            if summary is None:
+                summary = store.get_summary()
+        except Exception:
+            trajectories = trajectories or []
+            summary = summary or {}
+
+    entries: list[dict[str, Any]] = []
+    for t in trajectories or []:
+        t_dict = t.model_dump(mode="json") if hasattr(t, "model_dump") else (dict(t) if isinstance(t, dict) else {})
+        tu = t_dict.get("token_usage") or {}
+        entries.append(
+            {
+                "trajectoryId": str(t_dict.get("trajectory_id", "")),
+                "surface": str(t_dict.get("surface", "advisor")),
+                "endpoint": str(t_dict.get("endpoint", "")),
+                "executionPath": str(t_dict.get("execution_path", "deterministic-fallback")),
+                "latencyMs": float(t_dict.get("latency_ms", 0.0)),
+                "totalTokens": int(tu.get("total_tokens", 0) if isinstance(tu, dict) else 0),
+                "traceId": str(t_dict.get("trace_id", "")),
+                "createdAt": str(t_dict.get("created_at", "")),
+                "status": str(t_dict.get("status", "ok")),
+            }
+        )
+
+    sum_dict = summary.model_dump(mode="json") if hasattr(summary, "model_dump") else (dict(summary) if isinstance(summary, dict) else {})
+    tu_sum = sum_dict.get("token_usage") or {}
+
+    components = [
+        _root(["telemetryInspector"]),
+        Component(
+            id="telemetryInspector",
+            component="TelemetryInspector",
+            properties={
+                "title": bind("/telemetry/title"),
+                "subtitle": bind("/telemetry/subtitle"),
+                "totalAiCalls": bind("/telemetry/totalAiCalls"),
+                "totalTokens": bind("/telemetry/totalTokens"),
+                "activeSessions": bind("/telemetry/activeSessions"),
+                "storedMemories": bind("/telemetry/storedMemories"),
+                "avgLatencyMs": bind("/telemetry/avgLatencyMs"),
+                "onRefresh": Action(
+                    action=FN_REFRESH_TELEMETRY,
+                    context={"surfaceId": bind("/telemetry/surfaceId")},
+                ),
+                "entries": ChildTemplate(
+                    component_id="telemetryEntry", data_binding="/telemetry/entries"
+                ),
+                # THE ARRAY, BOUND DIRECTLY. See the ThemeChips note in
+                # build_themes_surface.
+                "items": bind("/telemetry/entries"),
+            },
+        ),
+        Component(
+            id="telemetryEntry",
+            component="TelemetryEntry",
+            accessibility={"label": bind("/endpoint"), "description": bind("/executionPath")},
+            properties={
+                "trajectoryId": bind("/trajectoryId"),
+                "surface": bind("/surface"),
+                "endpoint": bind("/endpoint"),
+                "executionPath": bind("/executionPath"),
+                "latencyMs": bind("/latencyMs"),
+                "totalTokens": bind("/totalTokens"),
+                "traceId": bind("/traceId"),
+                "createdAt": bind("/createdAt"),
+                "status": bind("/status"),
+                "onOpen": Action(
+                    action=FN_OPEN_TELEMETRY_TRACE,
+                    context={"trajectoryId": bind("/trajectoryId")},
+                ),
+            },
+        ),
+    ]
+
+    data = {
+        "telemetry": {
+            "surfaceId": sid,
+            "title": "AI Observability & Telemetry Inspector",
+            "subtitle": "Live Vertex AI Gemini 2.5 Flash & Multi-Surface Trace Stream",
+            "totalAiCalls": int(sum_dict.get("total_ai_calls", len(entries))),
+            "totalTokens": int(tu_sum.get("total_tokens", 0) if isinstance(tu_sum, dict) else 0),
+            "activeSessions": int(sum_dict.get("active_sessions", 0)),
+            "storedMemories": int(sum_dict.get("stored_memories", 0)),
+            "avgLatencyMs": float(sum_dict.get("avg_latency_ms", 0.0)),
+            "entries": entries,
         }
     }
     return _assemble(sid, components, data)

@@ -694,7 +694,7 @@ class TestFirebaseJson:
         rewrites = cfg["hosting"]["rewrites"]
         by_source = {r["source"]: r for r in rewrites}
 
-        for source in ("/api/**", "/mcp/**", "/legacy"):
+        for source in ("/api/**", "/mcp", "/mcp/**", "/legacy"):
             assert source in by_source, f"no rewrite for {source}"
             run = by_source[source].get("run")
             assert run, f"{source} must rewrite to Cloud Run"
@@ -711,7 +711,7 @@ class TestFirebaseJson:
         assert "run" not in rewrites[-1]
 
         sources = [r["source"] for r in rewrites]
-        for source in ("/api/**", "/mcp/**", "/legacy"):
+        for source in ("/api/**", "/mcp", "/mcp/**", "/legacy"):
             assert sources.index(source) < sources.index("**")
 
     def test_hashed_assets_are_immutable_and_index_is_not_cached(self, cfg: dict) -> None:
@@ -828,8 +828,14 @@ class TestFirestoreIndexes:
         )
 
     def test_collection_names_match_the_code(self, cfg: dict) -> None:
-        known = {fs_mod.COL_FORGES, fs_mod.COL_FEEDBACK, fs_mod.COL_ALMANAC,
-                 fs_mod.COL_USERS}
+        known = {
+            fs_mod.COL_FORGES,
+            fs_mod.COL_FEEDBACK,
+            fs_mod.COL_ALMANAC,
+            fs_mod.COL_USERS,
+            fs_mod.COL_SCROBBLES,
+            fs_mod.COL_TRACK_CATALOG,
+        }
         for index in cfg["indexes"]:
             assert index["collectionGroup"] in known
 
@@ -877,6 +883,9 @@ class TestCloudRunManifest:
         """SECURITY ASSERTION. Not one secret value in a checked-in manifest."""
         assert "secretKeyRef" in manifest
         assert "run.googleapis.com/secrets" in manifest
+        assert ", bg-" not in manifest and ",\n" not in manifest.split("run.googleapis.com/secrets:")[1].split("\n\n")[0], (
+            "run.googleapis.com/secrets annotation must not contain spaces or folded newlines after commas"
+        )
 
         # Fernet keys are 44-char url-safe base64 ending in '='. If one ever
         # lands here, this catches it.
@@ -1143,3 +1152,289 @@ class TestImportHygiene:
         ]
         keys = {h.key for h in _fallback_retrospective(rows)}
         assert {"first_forge", "signature_theme", "signature_genre"} <= keys
+
+
+class TestPairingIntegration:
+    def test_spotify_vault_adapter_encrypts_and_round_trips_tokens(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from app.routes.pairing import _SpotifyVaultAdapter
+        from app.sinks.spotify_auth import SpotifyTokens
+
+        key = tok_mod.generate_key()
+        inner = tok_mod.MemoryTokenVault(make_settings(token_encryption_key=key))
+        adapter = _SpotifyVaultAdapter(inner)
+
+        now = datetime.now(timezone.utc)
+        tokens = SpotifyTokens(
+            access_token="secret-access-token",
+            refresh_token="secret-refresh-token",
+            scope="playlist-modify-private",
+            expires_at=now + timedelta(hours=1),
+        )
+        run_async(adapter.put("uid-123", tokens))
+        loaded = run_async(adapter.get("uid-123"))
+        assert loaded is not None
+        assert loaded.access_token == "secret-access-token"
+        assert loaded.refresh_token == "secret-refresh-token"
+
+        # Verify inner vault stored encrypted ciphertext
+        envelope = inner._store[("uid-123", "spotify")]
+        assert envelope["encryption"] == tok_mod.ENC_FERNET
+        assert "secret-access-token" not in json.dumps(envelope, default=str)
+
+    def test_placeholder_credentials_report_unconfigured(self) -> None:
+        from app.config import Settings
+        from app.sinks.spotify_auth import SpotifyAuth
+
+        s = Settings(
+            spotify_client_id="dev-placeholder-unconfigured",
+            spotify_client_secret="dev-placeholder-unconfigured",
+            lastfm_api_key="dev-placeholder-unconfigured",
+        )
+        assert not s.has_spotify
+        assert not s.has_lastfm
+        assert not SpotifyAuth(settings=s).configured
+
+
+class TestFrontendSurfaceAndForgeIntegration:
+    def test_sky_surface_works_without_query_params(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import create_app
+
+        client = TestClient(create_app())
+        res = client.get("/api/surfaces/sky")
+        assert res.status_code == 200
+        data = res.json()
+        assert isinstance(data, list) and len(data) == 3
+        assert data[0]["createSurface"]["surfaceId"] == "sky"
+        dims = data[2]["updateDataModel"]["contents"]["sky"]["dimensions"]
+        assert len(dims) == 9
+
+    def test_action_response_envelope_unwraps_and_shapes_forge(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import create_app
+
+        client = TestClient(create_app())
+        res = client.post(
+            "/api/surfaces/action",
+            json={
+                "actionResponse": {
+                    "surfaceId": "themes-1",
+                    "actionId": "barogroove.select_theme",
+                    "payload": {"themeId": "petrichor"},
+                }
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body[0]["updateDataModel"]["contents"]["selectedThemeId"] == "petrichor"
+
+        # Forge with empty JSON body (as Flutter sends on default selection)
+        forge_res = client.post("/api/forge", json={})
+        assert forge_res.status_code == 200
+        playlist = forge_res.json()["playlist"]
+        assert playlist["theme_id"] == "petrichor"
+
+    def test_show_almanac_action_returns_almanac_surface(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import create_app
+
+        client = TestClient(create_app())
+        res = client.post(
+            "/api/surfaces/action",
+            json={
+                "actionResponse": {
+                    "surfaceId": "almanac",
+                    "actionId": "showAlmanac",
+                }
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body[0]["createSurface"]["surfaceId"] == "almanac"
+
+
+class TestDemoModePairingFlow:
+    def test_spotify_and_lastfm_start_return_200_and_complete_demo_pairing(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import create_app
+
+        client = TestClient(create_app())
+        headers = {"X-Barogroove-User": "test_demo_user"}
+
+        # 1. Start Spotify pairing in Demo Mode (unconfigured client_id) -> 200 OK (no 503)
+        sp_start = client.post("/api/pair/spotify/start", headers=headers)
+        assert sp_start.status_code == 200
+        sp_data = sp_start.json()
+        assert "/api/pair/spotify/demo-authorize?state=" in sp_data["authorize_url"]
+        state_sp = sp_data["state"]
+
+        # 2. Demo authorize screen renders HTML
+        auth_page = client.get(f"/api/pair/spotify/demo-authorize?state={state_sp}")
+        assert auth_page.status_code == 200
+        assert "BAROGROOVE Demo Mode" in auth_page.text
+
+        # 3. Complete demo pairing -> sets paired=True
+        comp_page = client.get(f"/api/pair/spotify/demo-complete?state={state_sp}")
+        assert comp_page.status_code == 200
+        assert "Spotify Connected" in comp_page.text
+
+        # 4. Status reflects connected=True for Spotify
+        status_res = client.get("/api/pair/status", headers=headers)
+        assert status_res.status_code == 200
+        status_json = status_res.json()
+        assert status_json["spotify"]["connected"] is True
+        assert status_json["spotify"]["account"] == "Demo Spotify Account"
+
+        # 5. Start Last.fm pairing in Demo Mode -> 200 OK (no 503)
+        lfm_start = client.post("/api/pair/lastfm/start", headers=headers)
+        assert lfm_start.status_code == 200
+        lfm_data = lfm_start.json()
+        assert "/api/pair/lastfm/demo-authorize?state=" in lfm_data["authorize_url"]
+        state_lfm = lfm_data["token"]
+
+        # 6. Complete Last.fm demo pairing
+        comp_lfm = client.get(f"/api/pair/lastfm/demo-complete?state={state_lfm}")
+        assert comp_lfm.status_code == 200
+
+        status_res2 = client.get("/api/pair/status", headers=headers)
+        assert status_res2.json()["lastfm"]["connected"] is True
+
+        # 7. Disconnect returns updated status compatible with Flutter PairingStatus.fromJson
+        disc_res = client.post("/api/pair/spotify/disconnect", headers=headers)
+        assert disc_res.status_code == 200
+        assert disc_res.json()["spotify"]["connected"] is False
+
+
+class TestFlutterA2uiTransformAndLivePairing:
+    def test_flutter_a2ui_surfaces_have_no_unknown_components_and_correct_surface_ids(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import create_app
+
+        client = TestClient(create_app())
+
+        # 1. Sky surface has surfaceId "sky" and no Stack components
+        sky_res = client.get("/api/surfaces/sky")
+        assert sky_res.status_code == 200
+        sky_data = sky_res.json()
+        assert sky_data[0]["createSurface"]["surfaceId"] == "sky"
+        sky_comps = sky_data[1]["updateComponents"]["components"]
+        assert all(c["component"] != "Stack" for c in sky_comps)
+        assert any(c["component"] == "Column" and c["id"] == "root" for c in sky_comps)
+
+        # 2. Themes surface has surfaceId "themes" and no ThemeChip/GenreOption template components
+        th_res = client.get("/api/surfaces/themes")
+        assert th_res.status_code == 200
+        th_data = th_res.json()
+        assert th_data[0]["createSurface"]["surfaceId"] == "themes"
+        th_comps = th_data[1]["updateComponents"]["components"]
+        assert all(c["component"] not in ("Stack", "ThemeChip", "GenreOption") for c in th_comps)
+
+        # 3. Forge a playlist and verify showPlaylist and showAlmanac return clean Flutter A2UI.
+        #
+        # The caller identifies itself on *both* halves. /api/surfaces/action
+        # resolves the caller with the same resolver /api/forge stamps with, so
+        # a playlist forged as this user is readable back by this user and by
+        # nobody else; an anonymous read would correctly 404 rather than being
+        # mapped onto the demo tenant. Cross-tenant refusal itself is covered
+        # in tests/test_tenancy.py -- here we only need a consistent identity
+        # so the component-shape assertions have something to render.
+        who = {"X-Barogroove-User": "a2ui_shape_probe"}
+        forge_res = client.post("/api/forge", json={"theme_id": "petrichor"}, headers=who)
+        assert forge_res.status_code == 200
+        pl_id = forge_res.json()["playlist"]["id"]
+
+        pl_surface_res = client.post(
+            "/api/surfaces/action",
+            json={"actionResponse": {"surfaceId": "playlist", "actionId": "showPlaylist", "payload": {"playlist_id": pl_id}}},
+            headers=who,
+        )
+        assert pl_surface_res.status_code == 200
+        pl_data = pl_surface_res.json()
+        assert pl_data[0]["createSurface"]["surfaceId"] == "playlist"
+        pl_comps = pl_data[1]["updateComponents"]["components"]
+        assert all(c["component"] not in ("Stack", "TrackRow") for c in pl_comps)
+
+        alm_surface_res = client.post(
+            "/api/surfaces/action",
+            json={"actionResponse": {"surfaceId": "almanac", "actionId": "showAlmanac"}},
+            headers=who,
+        )
+        assert alm_surface_res.status_code == 200
+        alm_data = alm_surface_res.json()
+        assert alm_data[0]["createSurface"]["surfaceId"] == "almanac"
+        alm_comps = alm_data[1]["updateComponents"]["components"]
+        assert all(c["component"] not in ("Stack", "AlmanacEntry") for c in alm_comps)
+
+    def test_custom_account_pairing_and_configure_endpoint(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import create_app
+
+        client = TestClient(create_app())
+        headers = {"X-Barogroove-User": "jpaquay"}
+
+        start_res = client.post("/api/pair/lastfm/start", headers=headers)
+        assert start_res.status_code == 200
+        state = start_res.json()["token"]
+
+        comp_res = client.get(f"/api/pair/lastfm/demo-complete?state={state}&account=jpaquay")
+        assert comp_res.status_code == 200
+
+        status_res = client.get("/api/pair/status", headers=headers)
+        assert status_res.status_code == 200
+        assert status_res.json()["lastfm"]["account"] == "jpaquay"
+
+    def test_iam_allowlist_and_real_oauth_html_popup(self) -> None:
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import pytest
+        from app.firebase.auth import ALLOWED_IAM_USERS, AuthError, verify_bearer_token
+
+        assert ALLOWED_IAM_USERS == {
+            "operator@example.com",
+            "owner@example.com",
+            "cloud-admin@example.com",
+            "maintainer@example.com",
+            "member1@example.com",
+            "member2@example.com",
+            "member3@example.com",
+        }
+
+        prod_settings = SimpleNamespace(
+            environment="production",
+            gcp_project="netdev-firebase",
+            firebase_project_id="netdev-firebase",
+            auth_allow_insecure_dev_tokens=False,
+        )
+
+        # Allowed email passes in production
+        with patch(
+            "app.firebase.auth._verify_with_admin_sdk",
+            new=AsyncMock(
+                return_value={
+                    "user_id": "u123",
+                    "email": "maintainer@example.com",
+                    "name": "Jerome",
+                }
+            ),
+        ):
+            user = asyncio.run(verify_bearer_token("fake-jwt", settings=prod_settings))
+            assert user.email == "maintainer@example.com"
+
+        # Disallowed email raises 403 Forbidden in production
+        with patch(
+            "app.firebase.auth._verify_with_admin_sdk",
+            new=AsyncMock(
+                return_value={
+                    "user_id": "intruder",
+                    "email": "intruder@example.com",
+                    "name": "Intruder",
+                }
+            ),
+        ):
+            with pytest.raises(AuthError) as exc_info:
+                asyncio.run(verify_bearer_token("fake-jwt", settings=prod_settings))
+            assert exc_info.value.status_code == 403
+
+

@@ -20,7 +20,7 @@ import datetime as _dt
 import math
 from typing import Any, Literal, Protocol, Sequence, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 __all__ = [
     "SKY_DIMS",
@@ -95,6 +95,12 @@ ThemeId = Literal[
     "sirocco",
 ]
 
+#: THE canonical theme ids. Every other module -- the sonic themes, the A2UI
+#: palette, the surfaces router, the Flutter client -- derives from this tuple
+#: rather than keeping a second list of its own. (It did once: the A2UI palette
+#: carried a divergent set of design-time names, so the theme chips could offer
+#: an id that ``selectTheme`` then rejected as invalid. One list now, with an
+#: import-time guard in ``app.a2ui.palette``.)
 THEME_IDS: tuple[str, ...] = (
     "petrichor",
     "golden_hour",
@@ -105,6 +111,45 @@ THEME_IDS: tuple[str, ...] = (
     "first_frost",
     "sirocco",
 )
+
+#: Retired spellings -> the canonical id that replaced them. These were the A2UI
+#: palette's design-time working names for four of the eight; translating them
+#: keeps a stale client or a cached data model working instead of 422-ing.
+RETIRED_THEME_ALIASES: dict[str, str] = {
+    # The A2UI palette's design-time names for four of the eight.
+    "gale_warning": "storm_front",
+    "blanket_grey": "nordic_fog",
+    "heat_shimmer": "heatwave_cruise",
+    "long_dusk": "blue_hour",
+    # An earlier product-era naming round, still present in older clients and in
+    # the data-viz demo series. The surfaces router used to translate these in a
+    # table of its own; it now defers here so there is exactly one table.
+    "low_pressure_front": "storm_front",
+    "midnight_thermal": "heatwave_cruise",
+    "solar_zenith": "golden_hour",
+}
+
+#: Retired with NO successor, deliberately. ``high_pressure_blue`` was the
+#: untinted house chassis rather than a weather state (its palette was the base
+#: token map verbatim), and an unthemed surface already renders exactly that.
+#: ``clear_high`` is the same idea under the older naming round, and the router
+#: used to "translate" it to ``clear_cold``, an id that has never existed in any
+#: list. Both resolve to "no theme" rather than to a wrong one.
+RETIRED_THEME_IDS: tuple[str, ...] = ("high_pressure_blue", "clear_high")
+
+
+def resolve_theme_id(theme_id: str | None) -> str | None:
+    """Canonical id for ``theme_id``, or ``None`` if it names no theme.
+
+    Canonical ids pass through, retired spellings are translated, and anything
+    else returns ``None`` so the caller can fail soft with the valid set in
+    hand rather than raising on a string a user cannot correct.
+    """
+    if not theme_id:
+        return None
+    if theme_id in THEME_IDS:
+        return theme_id
+    return RETIRED_THEME_ALIASES.get(theme_id)
 
 
 # --------------------------------------------------------------------------
@@ -353,6 +398,7 @@ class SonicVector(BaseModel):
     def as_dict(self) -> dict[str, float]:
         return {dim: getattr(self, dim) for dim in SONIC_DIMS}
 
+    @computed_field
     @property
     def tempo_bpm(self) -> float:
         """Denormalised tempo, because humans say '94 BPM', not '0.28'."""
@@ -538,6 +584,7 @@ class Rationale(BaseModel):
     taste_note: str = ""
     confidence: float = Field(0.5, ge=0.0, le=1.0)
     degraded: list[str] = Field(default_factory=list, description="Which upstreams were down, in plain words.")
+    trajectory_id: str | None = None
 
 
 class Playlist(BaseModel):
@@ -568,21 +615,78 @@ class Playlist(BaseModel):
 class ForgeRequest(BaseModel):
     """Everything the forge needs. No hidden globals."""
 
-    coordinates: Coordinates
+    coordinates: Coordinates = Field(
+        default_factory=lambda: Coordinates(latitude=50.8503, longitude=4.3517, label="Brussels")
+    )
     theme_id: str | None = Field(None, description="None = let the sky pick a theme.")
     genre_id: str = "any"
     length: int = Field(18, ge=4, le=60)
     user_id: str | None = None
+    session_id: str | None = None
+    conversation_id: str | None = None
     lastfm_user: str | None = None
     sink: "SinkKind" = "auto"
     at: _dt.datetime | None = Field(None, description="Override 'now' — used by fixtures and the Almanac.")
     seed: int | None = Field(None, description="Deterministic diversity shuffling for tests.")
+    geocache_id: str | None = Field(None, description="Optional World Street-Art Geo-Cache ID or 'random'.")
+    seed_scrobbles: list[str] = Field(
+        default_factory=list,
+        description="Optional scrobble keys or titles ('Artist - Title') selected from Almanac to seed the set.",
+    )
+    custom_temp_c: float | None = Field(None, description="Manual temperature override in °C (-15 to 42).")
+    custom_light_pct: float | None = Field(None, description="Manual solar luminance override in % (0 to 100).")
+    custom_color_kelvin: float | None = Field(
+        None, description="Manual sky color spectrum override in Kelvin (2000K Warm Amber to 10000K Deep Cyan)."
+    )
+    custom_pressure_hpa: float | None = Field(None, description="Manual barometric pressure override in hPa (975 to 1040).")
+    custom_trend_hpa: float | None = Field(None, description="Manual 6h pressure derivative override in hPa/6h (-6 to +6).")
+    custom_target_bpm: float | None = Field(None, description="Manual target BPM override (60 to 165).")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_frontend_shape(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        gc_id = out.get("geocache_id")
+        if gc_id:
+            try:
+                from .sky.geocaches import get_geocache
+
+                gc = get_geocache(str(gc_id))
+                if gc is not None:
+                    out["geocache_id"] = gc.id
+                    out["coordinates"] = {
+                        "latitude": gc.lat,
+                        "longitude": gc.lon,
+                        "label": gc.label,
+                    }
+            except Exception:  # noqa: BLE001
+                pass
+        if "coordinates" not in out or out["coordinates"] is None:
+            lat = out.pop("lat", None)
+            lon = out.pop("lon", None)
+            if lat is not None and lon is not None:
+                out["coordinates"] = {"latitude": float(lat), "longitude": float(lon)}
+            else:
+                out["coordinates"] = {"latitude": 50.8503, "longitude": 4.3517, "label": "Brussels"}
+        if "track_count" in out and "length" not in out:
+            out["length"] = out.pop("track_count")
+        if out.get("genre_id") is None:
+            out["genre_id"] = "any"
+        return out
 
 
 class ForgeResult(BaseModel):
     playlist: Playlist
     degraded: list[str] = Field(default_factory=list)
     elapsed_ms: int = 0
+    trajectory_id: str | None = None
+    session_id: str | None = None
+    conversation_id: str | None = None
+    user_id: str | None = None
+    latency_ms: float | None = None
+    token_usage: dict[str, Any] | None = None
 
 
 SinkKind = Literal["auto", "spotify", "m3u", "none"]

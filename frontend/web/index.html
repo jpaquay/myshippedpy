@@ -16,17 +16,15 @@
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="color-scheme" content="light dark">
 
-  <!-- Light mode is the default and the intended register. The dark value
-       exists so a system-dark browser does not flash white chrome. -->
-  <meta name="theme-color" content="#F8FAFC" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0F172A" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F8FAFC">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F172A">
 
   <!-- Open Graph / social -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="BAROGROOVE">
-  <meta property="og:title" content="BAROGROOVE — your sky has a soundtrack">
+  <meta property="og:title" content="BAROGROOVE — Atmospheric Soundtracking">
   <meta property="og:description"
-        content="A weather-driven playlist engine that reads the derivative of your sky and explains every track it picks.">
+        content="Mobile-first atmospheric soundtracking engine powered by Gemini 4 Hydrogen & Neon, World Street-Art Geo-Caches, and Weather-Inspired Daylists.">
   <meta property="og:url" content="https://bg.netdev.be/">
   <meta name="twitter:card" content="summary_large_image">
 
@@ -34,31 +32,31 @@
   <link rel="manifest" href="manifest.json">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="BAROGROOVE">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
   <link rel="icon" type="image/png" href="favicon.png">
 
   <style>
-    /* Pre-Flutter paint. Whatever the browser shows before the engine boots
-       should already be BAROGROOVE: slate on near-white, quiet type. A white
-       flash followed by a themed app looks broken; this does not. */
+    /* Pre-Flutter paint. Dark atmospheric slate (#0F172A) prevents any white
+       flash before Flutter renders its first frame. */
     html, body {
       margin: 0;
       padding: 0;
+      width: 100%;
       height: 100%;
-      background: #F8FAFC;
-      color: #0F172A;
+      min-height: 100dvh;
+      background: #0F172A;
+      color: #F1F5F9;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
                    "Helvetica Neue", Arial, sans-serif;
       -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: none;
+      touch-action: manipulation;
     }
-
-    @media (prefers-color-scheme: dark) {
-      html, body { background: #0F172A; color: #F1F5F9; }
-      #bg-boot .rule { background: #334155 !important; }
-      #bg-boot .bar { background: #0EA5E9 !important; }
-    }
+    #bg-boot .rule { background: #334155 !important; }
+    #bg-boot .bar { background: #0EA5E9 !important; }
 
     #bg-boot {
       position: fixed;
@@ -149,33 +147,18 @@
     staging and production stop being a copy-paste problem.
   -->
   <script>
-    // PLACEHOLDER — replaced at deploy time or removed entirely.
+    // PLACEHOLDER — replaced at deploy time in build/web output only.
     window.BAROGROOVE_FIREBASE_WEB_CONFIG = {
       apiKey:            "REPLACE_ME_WEB_API_KEY",
-      authDomain:        "REPLACE_ME_PROJECT_ID.firebaseapp.com",
-      projectId:         "REPLACE_ME_PROJECT_ID",
-      storageBucket:     "REPLACE_ME_PROJECT_ID.appspot.com",
-      messagingSenderId: "REPLACE_ME_SENDER_ID",
-      appId:             "REPLACE_ME_WEB_APP_ID"
+      authDomain:        "netdev-firebase.firebaseapp.com",
+      projectId:         "netdev-firebase",
+      storageBucket:     "netdev-firebase.firebasestorage.app",
+      messagingSenderId: "565491848800",
+      appId:             "1:565491848800:web:2b07f52bde4bf69ce29505"
     };
   </script>
 
-  <script>
-    document.body.classList.remove('no-js');
-
-    // Flutter's bootstrap script. `flutter build web` generates
-    // flutter_bootstrap.js; this is the current recommended entry point and
-    // replaces the older manual serviceWorkerVersion dance.
-    window.addEventListener('load', function () {
-      var boot = document.getElementById('bg-boot');
-      // Remove the splash once Flutter has painted its first frame.
-      window.addEventListener('flutter-first-frame', function () {
-        if (!boot) return;
-        boot.classList.add('hidden');
-        setTimeout(function () { boot.remove(); }, 260);
-      });
-    });
-  </script>
+  <script src="boot.js"></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

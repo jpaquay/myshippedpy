@@ -53,11 +53,7 @@ spec:
         # These are POINTERS. No values.
         # ---------------------------------------------------------------
         run.googleapis.com/secrets: >-
-          bg-token-encryption-key:projects/__PROJECT_NUMBER__/secrets/barogroove-token-encryption-key,
-          bg-firebase-web-api-key:projects/__PROJECT_NUMBER__/secrets/barogroove-firebase-web-api-key,
-          bg-lastfm-api-key:projects/__PROJECT_NUMBER__/secrets/barogroove-lastfm-api-key,
-          bg-spotify-client-id:projects/__PROJECT_NUMBER__/secrets/barogroove-spotify-client-id,
-          bg-spotify-client-secret:projects/__PROJECT_NUMBER__/secrets/barogroove-spotify-client-secret
+          bg-token-encryption-key:projects/__PROJECT_NUMBER__/secrets/barogroove-token-encryption-key,bg-firebase-web-api-key:projects/__PROJECT_NUMBER__/secrets/barogroove-firebase-web-api-key,bg-lastfm-api-key:projects/__PROJECT_NUMBER__/secrets/barogroove-lastfm-api-key,bg-lastfm-api-secret:projects/__PROJECT_NUMBER__/secrets/barogroove-lastfm-api-secret,bg-spotify-client-id:projects/__PROJECT_NUMBER__/secrets/barogroove-spotify-client-id,bg-spotify-client-secret:projects/__PROJECT_NUMBER__/secrets/barogroove-spotify-client-secret
 
         # ---------------------------------------------------------------
         # Scaling
@@ -140,11 +136,23 @@ spec:
               value: "__PROJECT_ID__"
             - name: BG_GCP_REGION
               value: "europe-west1"
+            - name: BG_GEMINI_FAST_MODEL
+              value: "gemini-4-hydrogen"
+            - name: BG_GEMINI_DEEP_MODEL
+              value: "gemini-4-neon"
+            - name: BG_GEMINI_FAST_THINKING_LEVEL
+              value: "low"
+            - name: BG_GEMINI_DEEP_THINKING_LEVEL
+              value: "medium"
+            - name: BG_VERTEX_AI_LOCATION
+              value: "global"
             - name: BG_FIREBASE_PROJECT_ID
               value: "__PROJECT_ID__"
             - name: BG_FIRESTORE_DATABASE
               value: "(default)"
             - name: BG_USE_SECRET_MANAGER
+              value: "true"
+            - name: BG_MCP_ENABLED
               value: "true"
             # Belt and braces. auth.py refuses dev tokens whenever environment
             # is not "local", so this flag is already inert here. Setting it
@@ -177,6 +185,11 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: bg-lastfm-api-key
+                  key: "latest"
+            - name: BG_LASTFM_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: bg-lastfm-api-secret
                   key: "latest"
             - name: BG_SPOTIFY_CLIENT_ID
               valueFrom:

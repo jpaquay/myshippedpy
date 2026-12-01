@@ -2,9 +2,27 @@
 ///
 /// ## Policy
 ///
-/// Every call has a timeout, retries idempotent GETs with exponential backoff
-/// and jitter, and returns an [ApiResult] rather than throwing. Nothing in
-/// this app should be able to die because a network was slow.
+/// Every call has a bounded timeout, retries *idempotent* requests with
+/// exponential backoff and jitter, and returns an [ApiResult] rather than
+/// throwing. Nothing in this app should be able to die because a network was
+/// slow.
+///
+/// ### What may be retried, and why
+///
+/// A retry is only free if repeating the call cannot act twice. So:
+///
+/// * **GET** — retried. Reads cannot change anything.
+/// * **POST** — *not* retried by default. A timeout means the answer went
+///   missing, not that the request did; the server may well have acted.
+///   Retrying `/api/forge` on a timeout is how one tap becomes two playlists.
+/// * **POST with an idempotency key** — retried, by explicit opt-in. Only
+///   [startForgeJob] qualifies: it carries a client-generated `job_id` that
+///   the backend dedupes on, so a repeat provably joins the existing run
+///   instead of starting a second.
+/// * **DELETE** — not retried; a repeat turns success into a confusing 404.
+///
+/// Long-running work is watched with [watchForgeJob], which reconnects across
+/// transient failures instead of surrendering to the first one.
 ///
 /// "Graceful degradation" here means something specific and slightly
 /// unfashionable: we do NOT hide failures. A degraded backend reports what is
@@ -76,6 +94,73 @@ final class ApiFailure<T> extends ApiResult<T> {
 
 enum ApiFailureKind { network, timeout, unauthorized, notFound, server, decode }
 
+/// Lifecycle of a server-side forge run.
+enum ForgeJobStatus {
+  queued,
+  running,
+  done,
+  failed;
+
+  static ForgeJobStatus parse(Object? raw) => switch ('$raw') {
+        'running' => ForgeJobStatus.running,
+        'done' => ForgeJobStatus.done,
+        'failed' => ForgeJobStatus.failed,
+        _ => ForgeJobStatus.queued,
+      };
+
+  bool get isTerminal =>
+      this == ForgeJobStatus.done || this == ForgeJobStatus.failed;
+}
+
+/// A forge the server is running on our behalf.
+///
+/// Declared here rather than in `models.dart` because it is a property of the
+/// transport — how a long job is tracked across reconnects — not part of the
+/// domain the A2UI surfaces describe.
+class ForgeJob {
+  const ForgeJob({
+    required this.id,
+    required this.status,
+    this.resumed = false,
+    this.error,
+    this.playlistId,
+    this.result,
+    this.createdAt,
+  });
+
+  final String id;
+  final ForgeJobStatus status;
+
+  /// True when the server handed back a run that already existed — i.e. our
+  /// start was absorbed as a duplicate. Not an error; the happy path for a
+  /// reconnect or a retried request.
+  final bool resumed;
+
+  final String? error;
+  final String? playlistId;
+
+  /// Populated only once [status] is [ForgeJobStatus.done].
+  final ForgeResult? result;
+
+  final DateTime? createdAt;
+
+  bool get isTerminal => status.isTerminal;
+  bool get isDone => status == ForgeJobStatus.done;
+
+  factory ForgeJob.fromJson(JsonMap json) {
+    final JsonMap? resultJson = asJsonMap(json['result']);
+    return ForgeJob(
+      id: '${json['job_id'] ?? json['id'] ?? ''}',
+      status: ForgeJobStatus.parse(json['status']),
+      resumed: json['resumed'] == true,
+      error: json['error'] as String?,
+      playlistId: json['playlist_id'] as String?,
+      result: resultJson == null ? null : ForgeResult.fromJson(resultJson),
+      createdAt: DateTime.tryParse('${json['created_at']}'),
+    );
+  }
+}
+
 /// The client. One instance per app; created in `main` and shared via
 /// Riverpod.
 class BarogrooveApi {
@@ -84,6 +169,18 @@ class BarogrooveApi {
 
   final http.Client _client;
   final Random _jitter = Random();
+
+  /// First backoff step. Doubles per attempt, capped at [_backoffCeilingMs].
+  static const int _backoffBaseMs = 300;
+
+  /// Nobody waits ten seconds between retries of a foreground action.
+  static const int _backoffCeilingMs = 6000;
+
+  /// Consecutive failed polls before a job watch gives up. Generous on
+  /// purpose: the job is still running on the server, so the cost of trying
+  /// again is a single cheap GET, while the cost of quitting early is telling
+  /// someone their playlist is gone when it is not.
+  static const int _maxPollFailures = 6;
 
   void dispose() => _client.close();
 
@@ -113,10 +210,45 @@ class BarogrooveApi {
   Future<ApiResult<List<SkyScenario>>> scenarios() =>
       _getJsonList('/api/sky/scenarios', SkyScenario.fromJson);
 
+  Future<ApiResult<List<StreetArtGeoCache>>> geocaches() =>
+      _getJsonList('/api/sky/geocaches', StreetArtGeoCache.fromJson);
+
+  Future<ApiResult<StreetArtGeoCache>> randomGeocache({String? excludeId}) async {
+    final ApiResult<http.Response> res = await _get(
+      '/api/sky/geocaches',
+      query: <String, String>{
+        'random': 'true',
+        if (excludeId != null && excludeId.isNotEmpty) 'exclude_id': excludeId,
+      },
+    );
+    return res.when(
+      ok: (http.Response r) {
+        try {
+          final JsonMap? root = asJsonMap(jsonDecode(r.body));
+          final JsonMap? selected = asJsonMap(root?['selected']);
+          if (selected != null) {
+            return ApiOk<StreetArtGeoCache>(StreetArtGeoCache.fromJson(selected));
+          }
+          return const ApiFailure<StreetArtGeoCache>(
+            message: 'No selected geocache in response',
+            kind: ApiFailureKind.decode,
+          );
+        } catch (e) {
+          return ApiFailure<StreetArtGeoCache>(
+            message: 'Decode error: $e',
+            kind: ApiFailureKind.decode,
+          );
+        }
+      },
+      failed: (ApiFailure<http.Response> f) => f.cast<StreetArtGeoCache>(),
+    );
+  }
+
   Future<ApiResult<SkyVector>> skyVector({
     double? lat,
     double? lon,
     String? scenario,
+    String? geocacheId,
   }) =>
       _getJson(
         '/api/sky/vector',
@@ -125,6 +257,7 @@ class BarogrooveApi {
           if (lat != null) 'lat': '$lat',
           if (lon != null) 'lon': '$lon',
           if (scenario != null) 'scenario': scenario,
+          if (geocacheId != null) 'geocache_id': geocacheId,
         },
       );
 
@@ -146,6 +279,69 @@ class BarogrooveApi {
         ForgeResult.fromJson,
         timeout: const Duration(seconds: 30),
       );
+
+  // =========================================================================
+  // Forge jobs
+  //
+  // The forge as a tracked server-side run rather than a request we have to
+  // babysit. Start it, get an id, poll. Navigate away, background the tab or
+  // drop the connection and the job still finishes on the server; come back
+  // and you rejoin it instead of forging a second time.
+  //
+  // Server-side caveat worth knowing here: the registry is in-process, so a
+  // backend restart loses the *job*, not the playlist. A 404 from
+  // [forgeJobStatus] means "unknown on this instance" and the right response
+  // is to start again, not to show an error.
+  // =========================================================================
+
+  /// Starts a forge job. [jobId] is an idempotency key you generate.
+  ///
+  /// Sending the same [jobId] twice is explicitly safe: the server returns
+  /// the existing job with `resumed == true` rather than forging again. That
+  /// is what makes this the one POST in this client that may be retried —
+  /// the key turns a write into something repeat-safe, so `idempotent: true`
+  /// here is an earned exception, not an optimistic one.
+  Future<ApiResult<ForgeJob>> startForgeJob(
+    ForgeRequest request, {
+    required String jobId,
+  }) =>
+      _postJson(
+        '/api/forge/jobs',
+        request.toJson(),
+        ForgeJob.fromJson,
+        query: <String, String>{'job_id': jobId},
+        timeout: const Duration(seconds: 20),
+        idempotent: true,
+      );
+
+  /// Polls one job. Pure read; safe to call as often as you like.
+  Future<ApiResult<ForgeJob>> forgeJobStatus(String jobId) => _getJson(
+        '/api/forge/jobs/${Uri.encodeComponent(jobId)}',
+        ForgeJob.fromJson,
+        timeout: const Duration(seconds: 10),
+      );
+
+  /// Jobs still queued or running for this caller.
+  ///
+  /// The reconnect path for a client that lost its job id entirely — a hard
+  /// reload, say. Finds the run already in flight instead of starting one.
+  Future<ApiResult<List<ForgeJob>>> activeForgeJobs() => _getJsonList(
+        '/api/forge/jobs',
+        ForgeJob.fromJson,
+        query: const <String, String>{'active_only': 'true', 'limit': '3'},
+        timeout: const Duration(seconds: 10),
+      );
+
+  /// Watches a job to completion, emitting every status change.
+  ///
+  /// Polling rather than a socket, deliberately: a poll is stateless, so
+  /// "reconnecting" is just the next tick. A failed tick does not end the
+  /// stream — see [_watchForgeJob] for the budget that stops it eventually.
+  Stream<ForgeJob> watchForgeJob(
+    String jobId, {
+    Duration interval = const Duration(milliseconds: 900),
+  }) =>
+      _watchForgeJob(jobId, interval: interval);
 
   // =========================================================================
   // A2UI surfaces — the important ones
@@ -221,6 +417,26 @@ class BarogrooveApi {
         PairingStart.fromJson,
       );
 
+  Future<ApiResult<PairingStatus>> connectLastfmUsername(String username) =>
+      _postJson(
+        '/api/pair/lastfm/username',
+        <String, Object?>{'username': username},
+        PairingStatus.fromJson,
+      );
+
+  Future<ApiResult<PairingStatus>> manualSpotifyExchange({
+    required String urlOrCode,
+    String? redirectUri,
+  }) =>
+      _postJson(
+        '/api/pair/spotify/manual-exchange',
+        <String, Object?>{
+          'url_or_code': urlOrCode,
+          if (redirectUri != null) 'redirect_uri': redirectUri,
+        },
+        PairingStatus.fromJson,
+      );
+
   Future<ApiResult<PairingStatus>> disconnect(String provider) => _postJson(
         '/api/pair/$provider/disconnect',
         const <String, Object?>{},
@@ -233,6 +449,114 @@ class BarogrooveApi {
 
   Future<ApiResult<List<AlmanacEntry>>> almanacHistory() =>
       _getJsonList('/api/almanac/history', AlmanacEntry.fromJson);
+
+  Future<ApiResult<ScrobbleSearchResponse>> scrobbles({
+    String? query,
+    String? tag,
+    String? theme,
+  }) =>
+      _getJson(
+        '/api/almanac/scrobbles',
+        ScrobbleSearchResponse.fromJson,
+        query: <String, String>{
+          if (query != null && query.isNotEmpty) 'query': query,
+          if (tag != null && tag.isNotEmpty) 'tag': tag,
+          if (theme != null && theme.isNotEmpty) 'theme': theme,
+        },
+      );
+
+  /// Sync a Last.fm account's recent scrobbles into the almanac.
+  ///
+  /// [lastfmUser] is required on purpose. It used to default to a real
+  /// person's handle, which meant a caller with no handle silently synced
+  /// someone else's listening history.
+  Future<ApiResult<ScrobbleSearchResponse>> syncScrobbles({
+    required String lastfmUser,
+  }) =>
+      _postJson(
+        '/api/almanac/scrobbles/sync',
+        const <String, Object?>{},
+        ScrobbleSearchResponse.fromJson,
+        query: <String, String>{'lastfm_user': lastfmUser},
+      );
+
+  Future<ApiResult<PlaylistCohortResponse>> playlistCohortCheck({
+    required String inputText,
+    String? playlistTitle,
+  }) =>
+      _postJson(
+        '/api/almanac/playlist-cohort-check',
+        <String, Object?>{
+          'input_text': inputText,
+          if (playlistTitle != null) 'playlist_title': playlistTitle,
+        },
+        PlaylistCohortResponse.fromJson,
+      );
+
+  Future<ApiResult<DataQnAStatusResponse>> getDataQnAStatus() => _getJson(
+        '/api/almanac/qna/status',
+        DataQnAStatusResponse.fromJson,
+      );
+
+  Future<ApiResult<DataQnAResponse>> askDataQnA({
+    required String question,
+    String preferredChartType = 'auto',
+    List<Map<String, String>> history = const <Map<String, String>>[],
+    bool forceRefresh = false,
+  }) =>
+      _postJson(
+        '/api/almanac/qna/ask',
+        <String, Object?>{
+          'question': question,
+          'preferred_chart_type': preferredChartType,
+          'history': history,
+          'force_refresh': forceRefresh,
+        },
+        DataQnAResponse.fromJson,
+      );
+
+  Future<ApiResult<QnAChartSpec>> graphOnDemand({
+    required String chartType,
+    required List<JsonMap> rows,
+    String title = '',
+    String subtitle = '',
+  }) =>
+      _postJson(
+        '/api/almanac/qna/graph-on-demand',
+        <String, Object?>{
+          'chart_type': chartType,
+          'rows': rows,
+          if (title.isNotEmpty) 'title': title,
+          if (subtitle.isNotEmpty) 'subtitle': subtitle,
+        },
+        QnAChartSpec.fromJson,
+      );
+
+  Future<ApiResult<Playlist>> getForgedPlaylist(String playlistId) async {
+    final ApiResult<http.Response> res =
+        await _get('/api/almanac/forges/$playlistId');
+    return res.when(
+      ok: (http.Response r) {
+        try {
+          final JsonMap? root = asJsonMap(jsonDecode(r.body));
+          final JsonMap? pMap = asJsonMap(root?['playlist']);
+          if (pMap != null) {
+            return ApiOk<Playlist>(Playlist.fromJson(pMap));
+          }
+          return const ApiFailure<Playlist>(
+            message: 'Playlist payload missing',
+            kind: ApiFailureKind.decode,
+          );
+        } catch (e) {
+          return ApiFailure<Playlist>(
+            message: 'Decode error: $e',
+            kind: ApiFailureKind.decode,
+          );
+        }
+      },
+      failed: (ApiFailure<http.Response> f) => f.cast<Playlist>(),
+    );
+  }
 
   Future<ApiResult<Retrospective>> retrospective() async {
     final ApiResult<http.Response> res = await _get('/api/almanac/retrospective');
@@ -253,6 +577,23 @@ class BarogrooveApi {
     );
   }
 
+  // =========================================================================
+  // Gemini Live Forge Advisor & Executor
+  // =========================================================================
+
+  Future<ApiResult<List<AdvisorSuggestionItem>>> advisorSuggestions() =>
+      _getJsonList('/api/advisor/suggestions', AdvisorSuggestionItem.fromJson);
+
+  Future<ApiResult<AdvisorLiveResponse>> advisorLiveTurn(
+    AdvisorLiveRequest request,
+  ) =>
+      _postJson(
+        '/api/advisor/live',
+        request.toJson(),
+        AdvisorLiveResponse.fromJson,
+        timeout: const Duration(seconds: 45),
+      );
+
   Future<ApiResult<void>> sendFeedback(FeedbackSignal signal) async {
     final ApiResult<http.Response> res = await _post(
       '/api/almanac/feedback',
@@ -263,6 +604,129 @@ class BarogrooveApi {
       failed: (ApiFailure<http.Response> f) => f.cast<void>(),
     );
   }
+
+  // =========================================================================
+  // AI Observability & Telemetry (`/api/telemetry/*` & `/api/surfaces/telemetry`)
+  // =========================================================================
+
+  Future<ApiResult<TelemetrySummaryModel>> telemetrySummary() =>
+      _getJson('/api/telemetry/summary', TelemetrySummaryModel.fromJson);
+
+  Future<ApiResult<List<TrajectoryRecordModel>>> telemetryTrajectories({
+    String? userId,
+    String? surface,
+    String? sessionId,
+    String? modelPath,
+  }) =>
+      _getJsonList(
+        '/api/telemetry/trajectories',
+        TrajectoryRecordModel.fromJson,
+        query: <String, String>{
+          if (userId != null && userId.isNotEmpty) 'user_id': userId,
+          if (surface != null && surface.isNotEmpty && surface != 'All')
+            'surface': surface,
+          if (sessionId != null && sessionId.isNotEmpty)
+            'session_id': sessionId,
+          if (modelPath != null && modelPath.isNotEmpty && modelPath != 'All')
+            'model_path': modelPath,
+        },
+      );
+
+  Future<ApiResult<TrajectoryRecordModel>> telemetryTrajectoryDetail(
+    String id,
+  ) =>
+      _getJson('/api/telemetry/trajectories/$id', TrajectoryRecordModel.fromJson);
+
+  Future<ApiResult<List<SessionRecordModel>>> telemetrySessions({
+    String? userId,
+    String? surface,
+  }) =>
+      _getJsonList(
+        '/api/telemetry/sessions',
+        SessionRecordModel.fromJson,
+        query: <String, String>{
+          if (userId != null && userId.isNotEmpty) 'user_id': userId,
+          if (surface != null && surface.isNotEmpty && surface != 'All')
+            'surface': surface,
+        },
+      );
+
+  Future<ApiResult<List<ConversationRecordModel>>> telemetryConversations({
+    String? userId,
+    String? sessionId,
+  }) =>
+      _getJsonList(
+        '/api/telemetry/conversations',
+        ConversationRecordModel.fromJson,
+        query: <String, String>{
+          if (userId != null && userId.isNotEmpty) 'user_id': userId,
+          if (sessionId != null && sessionId.isNotEmpty)
+            'session_id': sessionId,
+        },
+      );
+
+  Future<ApiResult<ConversationRecordModel>> telemetryConversationDetail(
+    String id,
+  ) =>
+      _getJson(
+        '/api/telemetry/conversations/$id',
+        ConversationRecordModel.fromJson,
+      );
+
+  Future<ApiResult<List<MemoryRecordModel>>> telemetryMemories({
+    String? userId,
+    String? tag,
+    String? search,
+  }) =>
+      _getJsonList(
+        '/api/telemetry/memories',
+        MemoryRecordModel.fromJson,
+        query: <String, String>{
+          if (userId != null && userId.isNotEmpty) 'user_id': userId,
+          if (tag != null && tag.isNotEmpty) 'tag': tag,
+          if (search != null && search.isNotEmpty) ...<String, String>{
+            'search': search,
+            'q': search,
+          },
+        },
+      );
+
+  Future<ApiResult<MemoryRecordModel>> createTelemetryMemory({
+    required String content,
+    String category = 'musical_preference',
+    String subject = 'user:preference',
+    List<String> tags = const <String>[],
+  }) =>
+      _postJson(
+        '/api/telemetry/memories',
+        <String, Object?>{
+          'content': content,
+          'category': category,
+          'subject': subject,
+          'tags': tags,
+        },
+        MemoryRecordModel.fromJson,
+      );
+
+  Future<ApiResult<bool>> deleteTelemetryMemory(String memoryId) async {
+    final ApiResult<http.Response> res =
+        await _delete('/api/telemetry/memories/$memoryId');
+    return res.when(
+      ok: (http.Response r) {
+        try {
+          final JsonMap? root = asJsonMap(jsonDecode(r.body));
+          final bool deleted = asBoolOrNull(root?['deleted']) ?? true;
+          return ApiOk<bool>(deleted);
+        } catch (_) {
+          return const ApiOk<bool>(true);
+        }
+      },
+      failed: (ApiFailure<http.Response> f) => f.cast<bool>(),
+    );
+  }
+
+  Future<ApiResult<List<A2uiMessage>>> telemetrySurface() =>
+      _getMessages('/api/surfaces/telemetry');
 
   // =========================================================================
   // Transport
@@ -286,8 +750,10 @@ class BarogrooveApi {
     String path,
     T Function(JsonMap json) decode, {
     Map<String, String>? query,
+    Duration? timeout,
   }) async {
-    final ApiResult<http.Response> res = await _get(path, query: query);
+    final ApiResult<http.Response> res =
+        await _get(path, query: query, timeout: timeout);
     return res.when(
       ok: (http.Response r) {
         try {
@@ -295,7 +761,15 @@ class BarogrooveApi {
           // Accept a bare array or `{"items": [...]}`.
           final List<Object?>? items = asJsonList(parsed) ??
               asJsonList(asJsonMap(parsed)?['items']) ??
-              asJsonList(asJsonMap(parsed)?['results']);
+              asJsonList(asJsonMap(parsed)?['results']) ??
+              asJsonList(asJsonMap(parsed)?['trajectories']) ??
+              asJsonList(asJsonMap(parsed)?['sessions']) ??
+              asJsonList(asJsonMap(parsed)?['conversations']) ??
+              asJsonList(asJsonMap(parsed)?['memories']) ??
+              asJsonList(asJsonMap(parsed)?['themes']) ??
+              asJsonList(asJsonMap(parsed)?['genres']) ??
+              asJsonList(asJsonMap(parsed)?['scenarios']) ??
+              asJsonList(asJsonMap(parsed)?['entries']);
           if (items == null) {
             return ApiFailure<List<T>>(
               message: '$path returned an object where a list was expected.',
@@ -321,10 +795,17 @@ class BarogrooveApi {
     String path,
     JsonMap body,
     T Function(JsonMap json) decode, {
+    Map<String, String>? query,
     Duration? timeout,
+    bool idempotent = false,
   }) async {
-    final ApiResult<http.Response> res =
-        await _post(path, body, timeout: timeout);
+    final ApiResult<http.Response> res = await _post(
+      path,
+      body,
+      query: query,
+      timeout: timeout,
+      idempotent: idempotent,
+    );
     return res.when(
       ok: (http.Response r) => _decodeObject(r.body, decode, path),
       failed: (ApiFailure<http.Response> f) => f.cast<T>(),
@@ -375,24 +856,111 @@ class BarogrooveApi {
             _client.get(uri, headers: headers),
       );
 
-  /// POST. Retried only on a timeout or a 5xx, and only because the BAROGROOVE
-  /// POST endpoints are all either idempotent or cheap to repeat. Do not add
-  /// a non-idempotent POST here without narrowing this.
-  Future<ApiResult<http.Response>> _post(
-    String path,
-    JsonMap body, {
+  /// DELETE request.
+  Future<ApiResult<http.Response>> _delete(
+    String path, {
+    Map<String, String>? query,
     Duration? timeout,
   }) =>
       _send(
         path: path,
+        query: query,
         timeout: timeout,
-        retryable: true,
+        retryable: false,
+        perform: (Uri uri, Map<String, String> headers) =>
+            _client.delete(uri, headers: headers),
+      );
+
+  /// POST. **Not retried** unless the caller says the operation is idempotent.
+  ///
+  /// This used to retry every POST on a timeout or a 5xx, on the theory that
+  /// the BAROGROOVE POST endpoints were "all either idempotent or cheap to
+  /// repeat". `/api/forge` was neither: a timed-out forge that had in fact
+  /// succeeded got forged a second time, which is a minute of upstream work
+  /// and a duplicate playlist. A timeout tells you the answer went missing,
+  /// not that the request did.
+  ///
+  /// Pass `idempotent: true` only with a reason — an idempotency key the
+  /// server dedupes on, or an operation that genuinely cannot act twice.
+  Future<ApiResult<http.Response>> _post(
+    String path,
+    JsonMap body, {
+    Map<String, String>? query,
+    Duration? timeout,
+    bool idempotent = false,
+  }) =>
+      _send(
+        path: path,
+        query: query,
+        timeout: timeout,
+        retryable: idempotent,
         perform: (Uri uri, Map<String, String> headers) => _client.post(
           uri,
           headers: headers,
           body: jsonEncode(body),
         ),
       );
+
+  /// Exponential backoff with full jitter, capped.
+  ///
+  /// Jitter is not decoration: without it every widget that failed on the
+  /// same dropped connection retries on the same millisecond, and the backend
+  /// gets the spike it was already struggling with.
+  Duration _backoff(int attempt) {
+    final int base = _backoffBaseMs * (1 << (attempt - 1).clamp(0, 6));
+    final int capped = base.clamp(0, _backoffCeilingMs);
+    return Duration(milliseconds: capped ~/ 2 + _jitter.nextInt(capped ~/ 2 + 1));
+  }
+
+  /// Polls [jobId] to a terminal state, yielding each snapshot, and
+  /// *reconnecting* across transient failures rather than giving up on them.
+  ///
+  /// This is the stream-reconnect half of the transport hardening. A poll is
+  /// used instead of a socket precisely because it makes reconnection
+  /// trivial: there is no connection to re-establish, only a next tick. A
+  /// dropped network, a backgrounded tab that suspends timers, a backend
+  /// rolling a new revision — all of it looks like one failed tick, and the
+  /// loop simply tries again on a jittered backoff.
+  ///
+  /// It gives up in exactly two cases, both of which are answers rather than
+  /// interruptions:
+  ///   * a *fatal* failure (404 — this backend has no such job; 401/403 — not
+  ///     ours to watch), rethrown immediately;
+  ///   * [_maxPollFailures] consecutive transient failures, at which point
+  ///     the network is not coming back on its own.
+  ///
+  /// A successful poll resets the failure budget, so a long job across a flaky
+  /// connection survives indefinitely as long as it makes occasional progress.
+  Stream<ForgeJob> _watchForgeJob(
+    String jobId, {
+    required Duration interval,
+  }) async* {
+    int consecutiveFailures = 0;
+
+    while (true) {
+      final ApiResult<ForgeJob> res = await forgeJobStatus(jobId);
+      final ApiFailure<ForgeJob>? failure = res.failureOrNull;
+
+      if (failure != null) {
+        final bool fatal = failure.kind == ApiFailureKind.notFound ||
+            failure.kind == ApiFailureKind.unauthorized;
+        consecutiveFailures++;
+        if (fatal || consecutiveFailures >= _maxPollFailures) {
+          throw failure;
+        }
+        // Transient. Wait a bit longer each time and reconnect.
+        await Future<void>.delayed(_backoff(consecutiveFailures));
+        continue;
+      }
+
+      consecutiveFailures = 0;
+      final ForgeJob job = res.valueOrNull!;
+      yield job;
+      if (job.isTerminal) return;
+
+      await Future<void>.delayed(interval);
+    }
+  }
 
   Future<ApiResult<http.Response>> _send({
     required String path,
@@ -468,12 +1036,9 @@ class BarogrooveApi {
       }
 
       if (attempt < attempts) {
-        // Exponential backoff with jitter. Jitter matters: without it a
-        // dozen widgets that all failed at once retry in lockstep.
-        final int base = 300 * (1 << (attempt - 1));
-        await Future<void>.delayed(
-          Duration(milliseconds: base + _jitter.nextInt(250)),
-        );
+        // Exponential backoff with jitter, shared with the job watcher so
+        // there is exactly one backoff curve in this client.
+        await Future<void>.delayed(_backoff(attempt));
       }
     }
 
