@@ -39,6 +39,7 @@ set -euo pipefail
 readonly REGION="europe-west1"          # non-negotiable
 readonly SERVICE="barogroove-api"
 readonly REPOSITORY="barogroove"
+readonly HOSTING_SITE="barogroove"
 readonly SA_NAME="barogroove-api"
 readonly PUBLIC_HOST="bg.netdev.be"
 
@@ -731,7 +732,7 @@ if fb.is_file():
   fi
   ln -sfn ../frontend "${REPO_ROOT}/firebase_cfg/frontend"
   run firebase deploy \
-    --only hosting,firestore:rules,firestore:indexes \
+    --only "hosting:${HOSTING_SITE},firestore:rules,firestore:indexes" \
     --project "${PROJECT_ID}" \
     --config "${REPO_ROOT}/firebase_cfg/firebase.json" \
     --non-interactive

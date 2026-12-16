@@ -14,7 +14,10 @@ on:
   push:
     branches: ["**"]
   pull_request:
-    branches: [main]
+    branches: [master, main]
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 # A new push supersedes the old run. Saves minutes and stops a stale red X
 # from sitting on a commit that has already been fixed.
@@ -32,9 +35,9 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
           cache: pip
@@ -73,9 +76,9 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
           cache: pip
@@ -117,9 +120,9 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           # PINNED, not `channel: stable`. A floating channel means a Flutter
           # release can break this build with no commit of ours, and the
@@ -129,7 +132,7 @@ jobs:
           # `sdk: ^3.6.0` but actually needs the `isA` js_interop extension
           # that only exists in much newer Dart, so an older SDK fails to
           # compile with a misleading error. Bump deliberately.
-          channel: 'stable'
+          flutter-version: 3.47.3
           channel: stable
           cache: true
 
