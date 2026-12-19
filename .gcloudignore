@@ -1,0 +1,31 @@
+# BAROGROOVE Cloud Build upload exclusions (.gcloudignore)
+# Note: keep deploy/ included so Cloud Build's render-manifest step can read deploy/cloudrun.yaml.
+.git
+.github/
+.gitignore
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.firebaserc
+*.pem
+*.key
+*-service-account.json
+*credentials*.json
+*adc*.json
+*.log
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+htmlcov/
+.firebase/
+firebase_cfg/
+frontend/
+tests/
+docs/

@@ -1,0 +1,75 @@
+{
+  "name": "BAROGROOVE — Atmospheric Soundtracking",
+  "short_name": "BAROGROOVE",
+  "description": "Mobile-first atmospheric soundtracking engine powered by Gemini 4 Hydrogen & Neon, World Street-Art Geo-Caches, and Weather-Inspired Daylists.",
+  "start_url": "/",
+  "scope": "/",
+  "id": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0F172A",
+  "theme_color": "#0F172A",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["music", "weather", "entertainment"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "icons/Icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/Icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/Icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/Icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "icons/screenshot-wide.png",
+      "sizes": "640x360",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "BAROGROOVE Desktop Studio with Gemini Live Voice Advisor & Weathercaster"
+    },
+    {
+      "src": "icons/screenshot-narrow.png",
+      "sizes": "360x640",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "BAROGROOVE Mobile Studio with 1-Tap Voice Forge & Player Deck"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Forge a Daylist",
+      "short_name": "Forge",
+      "description": "Read the current sky or speak to Gemini 4 Hydrogen to forge an 18-track Daylist.",
+      "url": "/?screen=forge",
+      "icons": [{ "src": "icons/Icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Sonic Almanac",
+      "short_name": "Almanac",
+      "description": "Explore your scrobble history and forged sets.",
+      "url": "/?screen=almanac",
+      "icons": [{ "src": "icons/Icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
